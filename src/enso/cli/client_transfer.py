@@ -72,7 +72,9 @@ def request(
         binding.repo,
         expected_ref,
     ]
-    remote = "~/.enso/runtime/current/bin/python -I - " + shlex.join(args)
+    home = f'"$HOME/{binding.enso_home}"'
+    prefix = f"ENSO_HOME={home} " if binding.enso_home != ".enso" else ""
+    remote = f"{prefix}{home}/runtime/current/bin/python -I - " + shlex.join(args)
     source = Path(client_handoff.__file__).read_text()
     return dict(
         json.loads(
@@ -140,11 +142,11 @@ def return_work(
     record.update(request(binding, "return", key, lease, revision), returned=True)
 
 
-def handoff(action: str, key: str) -> dict[str, Any]:
+def handoff(action: str, key: str, context: str | None) -> dict[str, Any]:
     key = key.upper()
     if not re.fullmatch(r"[A-Z][A-Z0-9_]*-[0-9]+", key):
         raise ValueError("use a Lore ticket key such as APP-123")
-    binding = resolve()
+    (binding,) = resolve(context, handoff=True)
     root = git("rev-parse", "--path-format=absolute", "--git-common-dir")
     if not root:
         raise ValueError("open the client Git checkout to transfer a ticket")
@@ -211,9 +213,9 @@ def handoff(action: str, key: str) -> dict[str, Any]:
         return dict(record)
 
 
-def transfer_cli(action: str, key: str, as_json: bool) -> None:
+def transfer_cli(action: str, key: str, context: str | None, as_json: bool) -> None:
     try:
-        record = handoff(action, key)
+        record = handoff(action, key, context)
     except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
         fail([str(exc)], as_json=as_json)
     if as_json:
@@ -227,12 +229,12 @@ def transfer_cli(action: str, key: str, as_json: bool) -> None:
 
 
 @client_app.command("take")
-def take(key: str, as_json: bool = JSON_FLAG) -> None:
+def take(key: str, as_json: bool = JSON_FLAG, context: str | None = None) -> None:
     """Reserve an idle workflow task and check out its exact VM branch locally."""
-    transfer_cli("take", key, as_json)
+    transfer_cli("take", key, context, as_json)
 
 
 @client_app.command("return")
-def return_ticket(key: str, as_json: bool = JSON_FLAG) -> None:
+def return_ticket(key: str, as_json: bool = JSON_FLAG, context: str | None = None) -> None:
     """Fast-forward the VM task to local commits and release this checkout's claim."""
-    transfer_cli("return", key, as_json)
+    transfer_cli("return", key, context, as_json)

@@ -679,13 +679,25 @@ Keep the routing file on the operator machine at `~/.config/enso/clients.json`, 
 
 The Git origin selects the project from any directory in a checkout. A tracked
 `lore.json` with a `context` field must agree with the registry. A directory grouping
-several repositories can use its own pointer when that context maps to one entry.
+several repositories can use its own pointer to see all workflows for that context.
+Add `related_repos` (an array of GitHub slugs) for other checkouts that can read the board.
+A Lore-only entry can omit `project` and `holder`. A project with a VM task board can omit
+`holder` to support reads only. For a nondefault managed VM home, set `enso_home` to its
+directory name under the SSH user's home.
+
+A shared checkout shows each matching Lore context once, with its own board and VM tasks.
+Use `--context lore-app` to narrow any client command. A checkout pointer also narrows
+the results. In JSON, multiple Lore contexts appear in a `projects` array. Within
+one context, multiple VM projects appear in a `workflows` array, each with its own
+`client` and `tasks`. Single-workflow reports keep the original top-level fields.
+
 Workspace and SSH destination come from the operator's registry. Ticket lookup uses
 the Lore claim's task ref and the dispatcher's ticket-key title prefix.
 
 ### Take and return a workflow ticket
 
-Run `enso client take APP-42` in the local Git checkout. It checks the Lore claim against
+Run `enso client take APP-42` in the owning Git checkout. A shared owner repo requires
+a pointer or `--context` selecting one project for both take and return. It checks the Lore claim against
 the configured holder and reserves the corresponding task on the VM. Open the printed local
 worktree. It starts at the VM's exact commit, including commits available only on that VM.
 The operator's current branch and working files stay in place. The VM keeps its Lore claim

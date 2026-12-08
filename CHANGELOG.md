@@ -9,7 +9,8 @@ All notable changes to Enso are documented here, following
 
 - Inspect Lore tickets and remote workflow tasks from a mapped checkout with
   `enso client status` and `enso client ticket KEY`. Use `enso client take KEY` and
-  `enso client return KEY` to work locally on a reserved VM task.
+  `enso client return KEY` to work locally on a reserved VM task. Shared checkouts group
+  results by Lore project, and related repositories can read the board.
 
 ## [0.6.1] - 2026-11-27
 
