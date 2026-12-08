@@ -34,6 +34,7 @@ from ..jobs.runner import JobRunner
 from ..runtime import Runtime
 from ..transport_registry import TRANSPORTS
 from ..transports import Transport
+from .client_transfer import client_app
 from .common import (
     JSON_FLAG,
     WORKSPACE,
@@ -71,6 +72,7 @@ service_app = typer.Typer(
     no_args_is_help=True, help="The launchd/systemd unit running `enso serve`."
 )
 app.command("setup")(setup_wizard)
+app.add_typer(client_app, name="client")
 app.add_typer(config_app, name="config")
 app.add_typer(secret_app, name="secret")
 app.add_typer(workflow_app, name="workflow")
@@ -106,6 +108,8 @@ def _root(
     version: bool = typer.Option(False, "--version", callback=_version, is_eager=True),
 ) -> None:
     """Enso — bridge your chat app to agent CLIs on this machine."""
+    if ctx.invoked_subcommand == "client":
+        return
     paths = Paths.from_env()
     independent = ctx.invoked_subcommand in {"update", "serve", "logs", "web"}
     try:

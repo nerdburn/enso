@@ -659,3 +659,44 @@ EN-041 to review with a note that the fences are fixed" is `enso task advance EN
 --message "…"`; "park it" is `block`; "kill it" is `drop`, which only a person's turn can
 do. The bundled `enso-projects` skill teaches the agent the moves and the rules above; the
 [web viewer](web.md#tasks) is where you read the board.
+
+## Inspect a client project from a local checkout
+
+On the operator machine, `enso client status` shows open Lore tickets in rank order and
+the mapped VM's unfinished tasks, stages, and active runs. `enso client ticket APP-42`
+looks up the ticket, including completed work, and prints its task and pull request links.
+Use `--json` for the full queue or structured ticket, workflow evidence, and warnings.
+Both commands query at invocation. They require the operator's Lore CLI and SSH access.
+When one source is unavailable, the other can still answer. A missing task list is
+reported as null, while an empty list means the query succeeded.
+
+Keep the routing file on the operator machine at `~/.config/enso/clients.json`, or set
+`ENSO_CLIENT_REGISTRY` to its path. One entry for a GitHub project looks like this:
+
+```json
+[{"repo":"example/app","context":"lore-app","host":"agent.example.org","holder":"enso:app","workspace":"app-team","project":"APP"}]
+```
+
+The Git origin selects the project from any directory in a checkout. A tracked
+`lore.json` with a `context` field must agree with the registry. A directory grouping
+several repositories can use its own pointer when that context maps to one entry.
+Workspace and SSH destination come from the operator's registry. Ticket lookup uses
+the Lore claim's task ref and the dispatcher's ticket-key title prefix.
+
+### Take and return a workflow ticket
+
+Run `enso client take APP-42` in the local Git checkout. It checks the Lore claim against
+the configured holder and reserves the corresponding task on the VM. Open the printed local
+worktree. It starts at the VM's exact commit, including commits available only on that VM.
+The operator's current branch and working files stay in place. The VM keeps its Lore claim
+for dispatch, and Enso records the local operator as the task's execution owner.
+
+Commit your edits in that worktree, then run `enso client return APP-42`. The VM
+fast-forwards its task branch, records the handoff, and sends changed code back through
+build, review and signoff as configured by the project. Returning the original commit
+preserves the stage and any existing blocker. Both commands can be retried after a lost
+connection. The checkout retains its local branch and worktree after return.
+
+Transfers require a managed remote Enso 0.6.1-compatible runtime and an existing task
+worktree that has reached build. Active writers, running worker sandboxes, uncommitted
+files and pending workflow operations must settle first. Rerun take after they settle.

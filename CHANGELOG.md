@@ -5,6 +5,12 @@ All notable changes to Enso are documented here, following
 
 ## [Unreleased]
 
+### Added
+
+- Inspect Lore tickets and remote workflow tasks from a mapped checkout with
+  `enso client status` and `enso client ticket KEY`. Use `enso client take KEY` and
+  `enso client return KEY` to work locally on a reserved VM task.
+
 ## [0.6.1] - 2026-11-27
 
 ### Added
