@@ -119,3 +119,58 @@ def test_take_return_disposable_worktrees(
     assert tasks.get(enso_home, task.ref).stage == "build"
     assert call("return").exit_code == 0
     assert git(local, "branch", "--show-current").strip() == "main"
+
+
+def test_shared_checkout_and_owning_repo_handoff(tmp_path, repo, monkeypatch):
+    from enso.cli.client import resolve
+
+    registry(tmp_path, monkeypatch)
+    entries = []
+    for context in ("lore-one", "lore-two"):
+        for side, other in (("api", "web"), ("web", "api")):
+            entries.append(
+                {
+                    **BINDING,
+                    "repo": f"example/{side}",
+                    "context": context,
+                    "project": f"{context[-3:].upper()}{side.upper()}",
+                    "related_repos": [f"example/{other}", "example/docs"],
+                }
+            )
+    (tmp_path / "registry.json").write_text(json.dumps(entries))
+    git(repo, "remote", "add", "origin", "https://github.com/example/web.git")
+    monkeypatch.chdir(repo)
+    executable(tmp_path / "lore", 'echo "$*" >> "$HOME/lore-calls"; echo "[]"')
+    executable(tmp_path / "ssh", 'echo "[]"')
+    monkeypatch.setenv("HOME", str(tmp_path))
+    cli = CliRunner()
+    reports = json.loads(cli.invoke(app, ["client", "status", "--json"]).stdout)["projects"]
+    assert [r["context"] for r in reports] == ["lore-one", "lore-two"]
+    assert [len(r["workflows"]) for r in reports] == [2, 2]
+    assert len((tmp_path / "lore-calls").read_text().splitlines()) == 2
+    assert "--context" in cli.invoke(app, ["client", "take", "APP-42"]).output
+    assert resolve("lore-two", handoff=True)[0].project == "TWOWEB"
+    (repo / "lore.json").write_text('{"context":"lore-one"}')
+    assert resolve(handoff=True)[0].project == "ONEWEB"
+    assert cli.invoke(app, ["client", "status", "--context", "lore-two"]).exit_code == 1
+    git(repo, "remote", "set-url", "origin", "git@github.com:example/docs.git")
+    for command in ("take", "return"):
+        result = cli.invoke(app, ["client", command, "APP-42"])
+        assert result.exit_code == 1 and "status only" in result.output
+
+
+def test_lore_only_checkout_needs_no_vm_board(tmp_path, repo, monkeypatch):
+    registry(tmp_path, monkeypatch)
+    entry = {k: v for k, v in BINDING.items() if k not in ("project", "holder")}
+    (tmp_path / "registry.json").write_text(json.dumps([entry]))
+    git(repo, "remote", "add", "origin", "git@github.com:example/app.git")
+    monkeypatch.chdir(repo)
+    executable(tmp_path / "lore", 'echo "[]"')
+    executable(tmp_path / "ssh", f'touch "{tmp_path}/ssh-called"; exit 1')
+    cli = CliRunner()
+    result = cli.invoke(app, ["client", "status", "--json"])
+    assert result.exit_code == 0
+    report = json.loads(result.stdout)
+    assert report["tickets"] == [] and report["tasks"] is None and not report["warnings"]
+    assert cli.invoke(app, ["client", "take", "APP-1"]).exit_code == 1
+    assert not (tmp_path / "ssh-called").exists()
