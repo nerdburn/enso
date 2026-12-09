@@ -206,7 +206,8 @@ fi
         if len(prompts) == 2:
             assert "workflow-repair" in prompt
         elif len(prompts) == 3:
-            assert prompt == "postrun-repair"
+            assert prompt.startswith("[Time — written by Enso] ")
+            assert prompt.endswith("provider time remains.\n\npostrun-repair")
             (enso_home.project("default", "EN") / "fixed.txt").touch()
         env = kwargs["env"]
         assert isinstance(env, dict)
@@ -760,6 +761,9 @@ async def test_a_stage_run_frames_the_task_and_its_project_instructions(
     instructions, job_prompt = rest.rsplit("\n\n", 1)
     assert block.startswith(tasks.TASK_HEADER)
     assert "Task: EN-001 — Fix fences" in block
+    # The run's time allowance is a Task block fact, not a second block ahead of it.
+    assert "\nTime: 15m 00s of provider time from " in block
+    assert "[Time — written by Enso]" not in prompt
     assert f"Working directory: {worktree} (branch enso/EN-001, base main)" in block
     assert f"Main checkout: {repo} — do not edit" in block
     assert f"Project instructions: {repo / 'AGENTS.md'} (appended below)" in block

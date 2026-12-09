@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from datetime import datetime
 from html import escape
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
@@ -58,6 +59,15 @@ def format_elapsed(seconds: int) -> str:
         return f"{minutes}m {secs:02d}s"
     hours, minutes = divmod(minutes, 60)
     return f"{hours}h {minutes:02d}m"
+
+
+def time_allowance(seconds: int, started: datetime) -> str:
+    """An agent run's provider-time limit, shown so it can pace work instead of being cut off."""
+    return (
+        f"{format_elapsed(seconds)} of provider time from {started:%H:%M %Z}, shared with any "
+        "follow-up or repair turns. Enso stops the provider when it runs out; pace the work "
+        "to finish within it."
+    )
 
 
 def human_bytes(size: int | None) -> str:

@@ -239,9 +239,9 @@ whoever it claims to be, and the timeline records the actor as reported.
 
 ## The Task block
 
-Each claimed run receives its task reference, workspace, selected path, stage, available
-moves, required input revisions and their saved content, expected output, pending choices,
-recent feedback, refs, and working directory. It can read the complete timeline with
+Each claimed run receives its task reference, workspace, selected path, stage, provider-time
+allowance, available moves, required input revisions and their saved content, expected output,
+pending choices, recent feedback, refs, and working directory. It can read the complete timeline with
 `enso task show REF --json`. The request and each input are framed as indented untrusted data.
 Project instructions and the stage/job instructions follow the block.
 

@@ -1649,6 +1649,7 @@ def render_task_block(
     base: str | None = None,
     recovery: str | None = None,
     project_instructions: str | None = None,
+    time: str | None = None,
 ) -> str:
     """The Task block Enso writes first into a stage job prompt; empty facts leave no line.
 
@@ -1658,7 +1659,7 @@ def render_task_block(
     ``recovery`` is extra recovery text from the runner (uncommitted files in the worktree);
     the run that ended without a handoff comes from the packet. ``project_instructions`` is
     the path of the instructions file the runner appends after this block, so the agent knows
-    where the text that follows came from.
+    where the text that follows came from. ``time`` is the run's provider-time allowance.
     """
     ref, stages = ctx["ref"], ctx["stages"]
     stage = ctx["stage"]
@@ -1673,6 +1674,8 @@ def render_task_block(
         f"Project: {ctx['project']} ({ctx['project_name']}) · Stage: {stage} ({position})"
         f" · Priority: {ctx['priority']}",
     ]
+    if time:
+        lines.append(f"Time: {time}")
     lines.extend(_contract_lines(ctx.get("contract", {})))
     allowed = [item for item in ctx["moves"] if item["allowed"]]
     if allowed:

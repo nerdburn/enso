@@ -21,6 +21,7 @@ from conftest import (
     load_job,
     make_turn,
     script,
+    without_time,
     write_config,
     write_job,
     write_workspace,
@@ -250,9 +251,11 @@ async def test_manual_run_records_the_run_and_stays_quiet(
     nightly = job(enso_home, fake_config, prompt="hello")
     result = await runner.run(nightly, trigger="manual")
     assert (result.status, result.exit_code) == ("ok", 0) and result.run_id
-    assert result.output.endswith(
+    assert without_time(result.output).endswith(
         f"batch job=default:nightly run={result.run_id} workspace=default prompt=hello"
     )
+    # The agent sees its provider-time allowance ahead of the job's own text.
+    assert "prompt=[Time — written by Enso] 15m 00s of provider time from " in result.output
     assert ORIGIN_HEADER not in result.output
     # A turn builds its child environment from a copy, so nothing chat-shaped is left behind.
     assert [key for key in os.environ if key.startswith("ENSO_ORIGIN_")] == []
@@ -350,13 +353,14 @@ async def test_opencode_job_extracts_the_answer_from_jsonl(
     )
     result = await JobRunner(config, {"slack": transport}).run(nightly, trigger="manual")
     assert result.status == "ok" and result.run_id
-    assert result.output == (
+    assert without_time(result.output) == (
         f"batch job=default:nightly run={result.run_id} workspace=default "
         f"root={workspace.resolve()} prompt=hello"
     )
     assert not result.output.startswith("{")
 
     (launch,) = [json.loads(line) for line in argv_log.read_text().splitlines()]
+    launch[-1] = without_time(launch[-1])
     assert launch == [
         "run", "-m", model, "--variant", "high", "--auto", "--format", "json",
         "--dir", str(workspace), "--", "hello",
@@ -398,7 +402,8 @@ async def test_prerun_contract(
     )
     result = await runner.run(nightly, trigger="manual")
     assert (result.status, result.error) == (status, error)
-    assert result.output.endswith("prompt=Use: fresh data") if provider_ran else not result.output
+    output = without_time(result.output)
+    assert output.endswith("prompt=Use: fresh data") if provider_ran else not result.output
     run = runs.get(enso_home, result.run_id or "")
     assert run is not None and run.status == status
 
@@ -517,10 +522,17 @@ fi
     assert [attempt.number for attempt in attempts] == [1, 2]
     first, second = attempts
     assert first.session_id == second.session_id == result.session_id
-    assert first.output.endswith("prompt=Work on task-42")
+    assert without_time(first.output).endswith("prompt=Work on task-42")
     feedback = "Commit the work for task-42.\nKeep its existing changes.\n"
     assert first.postrun_exit_code == 10 and first.postrun_output == feedback
-    assert second.output == f"resumed {result.session_id} workspace=default prompt={feedback}"
+    # The follow-up is the postrun's message verbatim, after a line with the time left.
+    assert second.output.startswith(
+        f"resumed {result.session_id} workspace=default prompt=[Time — written by Enso] "
+    )
+    assert "of this run's provider time remains.\n\n" in second.output
+    assert without_time(second.output) == (
+        f"resumed {result.session_id} workspace=default prompt={feedback}"
+    )
     assert second.postrun_exit_code == 0 and result.output == second.output
     assert (nightly.job_dir / "seen-1.txt").read_text() == first.output
     assert (nightly.job_dir / "seen-2.txt").read_text() == second.output
@@ -1144,7 +1156,8 @@ async def test_same_named_jobs_have_independent_execution_and_history(
         first, second = runs.attempts(enso_home, run.id)
         assert first.session_id == second.session_id
         assert (
-            f"workspace={job.workspace} prompt=Finish {job.ref} in {job.workspace}" in second.output
+            f"workspace={job.workspace} prompt=Finish {job.ref} in {job.workspace}"
+            in without_time(second.output)
         )
         assert db.job_state(enso_home, job.ref).last_run == NOW.isoformat()
         assert len(runs.list_runs(enso_home, job=job.ref)) == 1

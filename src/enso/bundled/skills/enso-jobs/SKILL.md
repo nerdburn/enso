@@ -42,6 +42,18 @@ the whole job in a gate and exit `1`: that records completed work as `no_work`.
 5. Set `enabled: true` after validation. Definitions reload each minute. Set it false to
    pause; deleting the directory removes the job but preserves history.
 
+## Agent prompts
+
+Write an agent prompt or stage instructions as a brief for a capable colleague:
+
+- State the goal, why it matters, and what finished looks like. Prescribe steps only when
+  their order or completeness matters, and give the reason for each rule you keep.
+- Leave out MUST, CRITICAL, "be extra careful" and "double-check your work". If results look
+  shallow, raise `effort` first. Verify in a postrun or stage check, which Enso enforces.
+- Size `timeout` to the work. The agent sees its allowance; one too small makes it stop early.
+- Say whether to finish quickly or use the time available, and how to report a problem that
+  stops the work: a stage blocks its task; a standalone job sends a message.
+
 Read [execution.md](references/execution.md) before adding or changing gates, postrun,
 shared-resource concurrency, or follow-ups, and when diagnosing their outcomes.
 

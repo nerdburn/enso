@@ -478,7 +478,7 @@ so the run can contain more provider turns.
 Only exit `10` requests more LLM work: a script crash that exits `1` is a failure. An empty
 or oversized follow-up message, an exhausted limit, or an unavailable session fails the
 check. Feedback is limited to 64 KiB of stdout. Whitespace-only messages are refused; other
-messages are sent verbatim. Enso refuses oversized messages instead of sending a truncated
+messages are sent verbatim after Enso's line stating the provider time remaining. Enso refuses oversized messages instead of sending a truncated
 instruction.
 
 Follow-ups keep the run ID, workspace, provider, model, effort and permissions. Only the
@@ -519,6 +519,12 @@ combined provider execution allowance across the initial turn, follow-ups and wo
 repairs. Hooks and workflow checks have their own budgets. The execution allowance begins
 when execution starts and excludes group waiting. Recorded duration includes waiting,
 the gate, execution and postrun, so it can exceed `timeout` without an execution timeout.
+
+Agents see this allowance so they can pace their work instead of being cut off. An ordinary
+agent job's prompt starts with a `[Time — written by Enso]` line giving the allowance and the
+local time execution started; a stage job's [Task block](tasks.md#the-task-block) carries the
+same fact as its `Time:` line. Each follow-up or workflow repair message starts with a line
+stating the provider time that remains. Command jobs receive no prompt and no time line.
 
 Timeout and cancellation cleanup targets the subprocess's process group with `SIGTERM`
 and, when needed, `SIGKILL`. This also applies to workflow checks. A command that starts a

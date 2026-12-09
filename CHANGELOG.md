@@ -11,6 +11,17 @@ All notable changes to Enso are documented here, following
   `enso client status` and `enso client ticket KEY`. Use `enso client take KEY` and
   `enso client return KEY` to work locally on a reserved VM task. Shared checkouts group
   results by Lore project, and related repositories can read the board.
+- Agent jobs and stage jobs now see their provider-time allowance: ordinary agent prompts
+  start with a `[Time — written by Enso]` line, the Task block gains a `Time:` line, and
+  follow-up and repair turns state the time remaining.
+
+### Changed
+
+- The development preset's build prompt states what a finished build includes instead of a
+  fixed docs-then-tests-then-code order. The bundled `enso-jobs` skill adds guidance for
+  writing agent prompts: goals and completion criteria, `effort` instead of emphatic
+  wording, and checks instead of "double-check" instructions. This guidance reaches
+  existing homes through normal bundle updates; existing preset job prompts are unchanged.
 
 ## [0.6.1] - 2026-11-27
 

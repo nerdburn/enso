@@ -13,7 +13,8 @@ to task moves in lifecycle hooks. Use `enso-jobs` for job definitions: agent sta
 declare `workflow: 2` and `agent`; command/integration stage jobs declare `workflow: 2` and omit both `agent` and `command` because
 `PROJECT.md` owns execution. Do not replace missing validation with an always-passing command.
 Only ready work belongs in the first agent stage; keep open decisions in `backlog`. Ask for
-short handoffs written for whoever reads them next.
+short handoffs written for whoever reads them next. Write stage instructions and prompts by
+the `enso-jobs` agent prompt guidance: goals and completion criteria, not scripted steps.
 
 ## Checks and worktrees
 

@@ -6,6 +6,7 @@ import asyncio
 import copy
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -218,6 +219,14 @@ def make_turn(text: str, thread: str | None = None, *, transport: str = "slack")
         text=text,
         is_dm=True,
     )
+
+
+TIME_BLOCK = re.compile(r"\[Time — written by Enso\] [^\n]*\n\n")
+
+
+def without_time(text: str) -> str:
+    """Text with Enso's provider-time lines removed, for asserting on the job's own prompt."""
+    return TIME_BLOCK.sub("", text)
 
 
 def chat_prompt(text: str, thread: str | None = None, *, transport: str = "slack") -> str:

@@ -86,13 +86,16 @@ PROMPTS = {
     "build": """\
 Build the held task in its worktree (`cd` to the path in the Task block).
 
-1. Read the task and the repository docs that own the area it touches.
-2. If it needs a decision the task and docs don't make, don't guess: block with one short
-   question, `enso task block REF --message "…"`.
-3. Otherwise update the docs and tests first, then the code. Commit everything and leave no
-   untracked files. Never push.
-4. Never weaken a test to make it pass. Edit existing tests or check configuration only when
-   the change requires it; a person approves those edits before the task merges.
+Read the task and the repository docs that own the area it touches. If it needs a decision
+the task and docs don't make, block with one short question instead of guessing:
+`enso task block REF --message "…"`. A person can answer it faster than review can undo a
+wrong guess.
+
+The build is done when the docs, tests and code all reflect the change and everything is
+committed, with no untracked files. Never push: Enso merges after review and QA.
+
+Never weaken a test to make it pass. Edit existing tests or check configuration only when
+the change requires it; a person approves those edits before the task merges.
 
 After you hand off, Enso runs the required checks. If one fails you get its output: fix the
 cause and hand off again.

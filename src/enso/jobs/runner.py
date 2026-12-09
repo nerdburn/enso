@@ -25,6 +25,7 @@ from ..config import (
     split_job_ref,
 )
 from ..execution import alert_text, enso_error
+from ..formatting import format_elapsed, time_allowance
 from ..locks import acquire_file_lock
 from ..providers import make_provider
 from ..transports import Transport
@@ -96,6 +97,14 @@ def _parse_stamp(value: str | None) -> datetime | None:
         return datetime.fromisoformat(value) if value else None
     except ValueError:
         return None
+
+
+def time_remaining(seconds: float) -> str:
+    """The provider time left, written ahead of a follow-up or repair message."""
+    return (
+        f"[Time — written by Enso] {format_elapsed(int(seconds))} of this run's provider "
+        "time remains."
+    )
 
 
 def acquire_lock(paths: Paths, ref: str) -> IO[str] | None:
@@ -557,6 +566,9 @@ class JobRunner:
             else job.prompt.replace("{{gate_output}}", gate_output)
         )
         assert initial is not None
+        if job.agent is not None and stage is None:  # a stage's Task block states its time
+            allowance = time_allowance(job.timeout, datetime.now().astimezone())
+            initial = f"[Time — written by Enso] {allowance}\n\n{initial}"
         prompt = initial
         remaining = float(job.timeout)
         session_id = None
@@ -600,7 +612,8 @@ class JobRunner:
                 )
             if remaining <= 0:
                 return replace(result, status="timeout", error="provider time budget exhausted")
-            prompt, session_id = feedback, result.session_id
+            prompt = time_remaining(remaining) + "\n\n" + feedback
+            session_id = result.session_id
             attempt += 1
 
     async def _until_stopped(

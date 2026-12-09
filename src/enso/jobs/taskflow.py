@@ -13,10 +13,12 @@ import hashlib
 import logging
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from pathlib import Path
 
 from .. import execution, tasks, workflows, worktrees
 from ..config import Config, Paths
+from ..formatting import time_allowance
 from . import Job
 
 log = logging.getLogger(__name__)
@@ -140,6 +142,7 @@ def _prepare(
             base=info.base if info else None,
             recovery=recovery,
             project_instructions=instructions[0] if instructions else None,
+            time=time_allowance(job.timeout, datetime.now().astimezone()) if job.agent else None,
         )
     ]
     if instructions:
