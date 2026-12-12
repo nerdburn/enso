@@ -100,8 +100,10 @@ def _run(
         kill_process_group(process)
 
 
-def _git(args: list[str], *, cwd: Path, check: bool = True) -> tuple[int, str]:
-    rc, output = _run(["git", *args], cwd=cwd, timeout=GIT_TIMEOUT)
+def _git(
+    args: list[str], *, cwd: Path, check: bool = True, keep: int = OUTPUT_KEEP
+) -> tuple[int, str]:
+    rc, output = _run(["git", *args], cwd=cwd, timeout=GIT_TIMEOUT, keep=keep)
     if check and rc != 0:
         raise WorktreeError(f"git {args[0]} failed (exit {rc}): {output.strip()}")
     return rc, output

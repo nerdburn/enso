@@ -1235,9 +1235,16 @@ def _reset_locked(paths: Paths, ref: str, text: str) -> None:
 
 def _protected_changes(cwd: Path, baseline: str, project: ProjectConfig) -> list[str]:
     """Acceptance inputs the candidate changed since ``baseline``; new tests are allowed."""
+    # Parsed as status/name pairs, so the whole list is needed: _run's default 64 KiB
+    # tail drops the front of a long diff and misaligns every pair after it.
+    keep = 64 * 1024 * 1024
     _, output = worktrees._git(
-        ["diff", "--no-renames", "--name-status", "-z", baseline, "HEAD", "--"], cwd=cwd
+        ["diff", "--no-renames", "--name-status", "-z", baseline, "HEAD", "--"],
+        cwd=cwd,
+        keep=keep,
     )
+    if len(output.encode()) >= keep:
+        raise tasks.TaskError(f"changed-file list since {baseline[:12]} is too long to check")
     parts = output.rstrip("\0").split("\0") if output else []
     explicit = tuple(p for stage in project.stages for c in stage.checks for p in c.protect)
     protected = []
