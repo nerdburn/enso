@@ -25,12 +25,19 @@ def error(exc: Exception, as_json: bool) -> NoReturn:
     fail([str(exc)], as_json=as_json)
 
 
+def check_lines(checks: dict[str, Any]) -> list[str]:
+    return [f"  {label}: {row['state']} — {row['detail']}" for label, row in checks.items()]
+
+
 def show(data: dict[str, Any], as_json: bool) -> None:
     if as_json:
         echo_json(data)
     else:
         for k, v in data.items():
-            typer.echo(f"{k}: {v}")
+            if k == "checks":
+                typer.echo("\n".join(check_lines(v)))
+            else:
+                typer.echo(f"{k}: {v}")
 
 
 @fleet_app.command("init")
@@ -65,6 +72,9 @@ def create(
     ssh: str | None = None,
     provider: str | None = None,
     preset: str = "",
+    reconfigure: bool = typer.Option(
+        False, help="Reapply the selected preset on its existing target."
+    ),
     as_json: bool = JSON_FLAG,
 ) -> None:
     """Create or resume an agent on an SSH host or a new provider VM."""
@@ -72,7 +82,9 @@ def create(
         if bool(ssh) == bool(provider) or ssh == "local":
             raise ValueError("choose one of --ssh HOST or --provider exe.dev")
         agent = fleet.Agent(name, ssh or f"{name}.exe.xyz", provider=provider or "", preset=preset)
-        show(fleet.create(agent), as_json)
+        if reconfigure and not preset:
+            raise ValueError("--reconfigure requires --preset")
+        show(fleet.create(agent, reconfigure=reconfigure), as_json)
     except ERRORS as exc:
         error(exc, as_json)
 
@@ -135,6 +147,10 @@ def status(name: str | None = typer.Argument(None), as_json: bool = JSON_FLAG) -
                 ]
             )
         )
+        for row in rows:
+            if row.get("checks"):
+                typer.echo(row["name"])
+                typer.echo("\n".join(check_lines(row["checks"])))
 
 
 @fleet_app.command("remove")

@@ -177,3 +177,58 @@ def test_changed_owner_blocks_resume(installation):
     result = CliRunner().invoke(app, ["fleet", "create", "iris", "--ssh", "target"])
     assert result.exit_code == 1 and "identity changed" in result.output
     assert (home / "events").read_text() == "installed\n"
+
+
+def test_status_probe_and_reconfigure(installation):
+    operator, home = installation
+    cli("init")
+    preset = operator / "presets/coding"
+    program(
+        preset,
+        """echo run >> "$TEST_HOME/preset-runs"
+mkdir -p "$TEST_HOME/.enso/runtime"
+touch "$TEST_HOME/.enso/config.json"
+daemon="$TEST_HOME/.enso/runtime/daemon.json"
+printf '{"pid":123,"ready":true,"updated_at":%s}' "$(date +%s)" > "$daemon"
+""",
+    )
+    probe = preset.with_suffix(".status")
+    program(probe, """echo '{"Automatic pickup":{"state":"off","detail":"disabled"}}'""")
+    args = ("create", "iris", "--ssh", "host", "--preset", "coding")
+    report = cli(*args)
+    assert report["state"] == "ready"
+    assert report["checks"]["Automatic pickup"]["state"] == "off"
+    program(probe, """echo '{"GitHub":{"state":"error","detail":"wrong user"}}'""")
+    for report in (cli(*args), cli("status", "iris")[0]):
+        assert report["state"] == "needs attention"
+        assert report["checks"]["Chat"]["state"] == "ready"
+    assert (home / "preset-runs").read_text() == "run\n"
+    cli(*args, "--reconfigure")
+    assert (home / "preset-runs").read_text() == "run\nrun\n"
+
+
+def test_preset_retry_replaces_stale_instruction_while_running(installation, monkeypatch):
+    from enso import fleet
+
+    operator, _ = installation
+    cli("init")
+    agent = fleet.Agent(
+        "iris",
+        "host",
+        phase="preset",
+        identity="a" * 32,
+        preset="coding",
+        pending="Old Slack prompt",
+    )
+    program(operator / "presets/coding", "exit 0")
+
+    def inspect_progress(args, *, env, **kwargs):
+        current = fleet.inventory()["iris"]
+        assert not current.pending
+        Path(env["ENSO_FLEET_PROGRESS"]).write_text("Checking GitHub")
+        assert fleet.status(current)["next"] == "Checking GitHub"
+        return fleet.subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(fleet.subprocess, "run", inspect_progress)
+    fleet.run_preset(agent, {"iris": agent})
+    assert not fleet.progress_path(agent).exists()

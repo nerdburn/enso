@@ -223,33 +223,100 @@ def setup_step(a: Agent) -> str:
     return f"ssh -t {a.host} '~/.local/bin/enso setup'"
 
 
+def readiness(a: Agent, report: dict[str, Any]) -> dict[str, Any]:
+    result = {**report, "state": state(a, report)}
+    checks = {
+        "Chat": {
+            "state": "ready" if report["ready"] else "pending",
+            "detail": "Enso transport readiness",
+        }
+    }
+    if a.preset:
+        try:
+            # Resolve registration symlinks before looking for an optional sibling.
+            probe = preset_path(a).with_suffix(".status")
+            if probe.exists():
+                data = json.loads(execute([str(probe), a.name, a.host], timeout=180))
+                if not isinstance(data, dict) or not data:
+                    raise ValueError("empty preset status")
+                for label, row in data.items():
+                    if (
+                        label == "Chat"
+                        or not isinstance(row, dict)
+                        or row.get("state") not in {"ready", "off", "pending", "error"}
+                        or not isinstance(row.get("detail"), str)
+                    ):
+                        raise ValueError("invalid preset check")
+                    checks[label] = row
+        except (ValueError, OSError, subprocess.SubprocessError) as exc:
+            checks["Preset"] = {"state": "error", "detail": str(exc)}
+    result["checks"] = checks
+    if (
+        any(row["state"] in {"error", "pending"} for row in checks.values())
+        and result["state"] == "ready"
+    ):
+        result["state"] = "needs attention"
+    return result
+
+
+def progress_path(a: Agent) -> Path:
+    return directory() / f".{a.identity}.progress"
+
+
 def status(a: Agent) -> dict[str, Any]:
     if a.phase in {"allocate", "install", "preset"}:
+        step = a.pending
+        if a.phase == "preset" and not step:
+            try:
+                with progress_path(a).open() as stream:
+                    step = stream.readline(512).strip()
+            except FileNotFoundError:
+                pass
+        checks = {}
+        if a.phase == "preset" and a.pending:
+            try:
+                report = health(a)
+                if report["configured"]:
+                    checks = readiness(a, report)["checks"]
+            except ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError:
+                pass  # Keep the actionable setup instruction if the target is still offline.
         return {
             "name": a.name,
             "host": a.host,
             "state": a.phase,
-            "next": a.pending or f"Rerun fleet create to complete {a.phase}.",
+            "next": step or f"Rerun fleet create to complete {a.phase}.",
+            **({"checks": checks} if checks else {}),
         }
     report = health(a)
-    result = {**report, "state": state(a, report)}
+    result = readiness(a, report)
     if not report["configured"]:
         result["next"] = setup_step(a)
     elif result["state"] == "needs attention":
-        result["next"] = "Check enso doctor and enso logs on the target."
+        result["next"] = "Inspect the reported checks and enso doctor on the target."
     return result
 
 
 def run_preset(a: Agent, agents: dict[str, Agent]) -> None:
     # The preset can supply one operator-facing instruction independently of its logs.
+    progress = progress_path(a)
+    progress.unlink(missing_ok=True)
+    a.pending = ""
+    save(agents)  # Readers can see the retry while the preset is still running.
     with tempfile.TemporaryDirectory() as scratch:
         pending = Path(scratch) / "next"
-        result = subprocess.run(
-            [str(preset_path(a)), a.name, a.host],
-            env={**os.environ, "ENSO_FLEET_NEXT": str(pending)},
-            timeout=1800,
-            stdout=2,
-        )
+        try:
+            result = subprocess.run(
+                [str(preset_path(a)), a.name, a.host],
+                env={
+                    **os.environ,
+                    "ENSO_FLEET_NEXT": str(pending),
+                    "ENSO_FLEET_PROGRESS": str(progress),
+                },
+                timeout=1800,
+                stdout=2,
+            )
+        finally:
+            progress.unlink(missing_ok=True)
         if result.returncode:
             if pending.is_file():
                 with pending.open() as stream:
@@ -259,7 +326,7 @@ def run_preset(a: Agent, agents: dict[str, Agent]) -> None:
         a.pending = ""
 
 
-def create(a: Agent) -> dict[str, Any]:
+def create(a: Agent, *, reconfigure: bool = False) -> dict[str, Any]:
     with editing() as agents:
         existing = agents.get(a.name)
         if existing:
@@ -287,6 +354,8 @@ def create(a: Agent) -> dict[str, Any]:
             a.phase = "preset" if a.preset else "configure"
             save(agents)
         verify_owner(a)
+        if reconfigure and a.preset and a.phase in {"ready", "configure"}:
+            a.phase = "preset"
         if a.phase == "preset":
             run_preset(a, agents)
             a.phase = "configure"
@@ -303,9 +372,10 @@ def create(a: Agent) -> dict[str, Any]:
                 a, "enso service start" if report["service_installed"] else "enso service install"
             )
             report = health(a)
-        if report["healthy"] and report["ready"]:
+        result = readiness(a, report)
+        if result["state"] == "ready":
             a.phase = "ready"
-        return {**report, "state": state(a, report)}
+        return result
 
 
 def state(a: Agent, report: dict[str, Any]) -> str:

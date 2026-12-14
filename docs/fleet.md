@@ -72,3 +72,31 @@ Make the preset safe to rerun after partial setup. Return success only when its
 own checks pass. To request a manual step, write a short, nonsecret instruction
 to the file named by `ENSO_FLEET_NEXT` and exit nonzero. The instruction appears
 in `fleet status NAME`. Finish that step and rerun the same create command.
+
+### Live checks and setup progress
+
+Both `create` and `status` show chat transport readiness separately from
+preset checks. JSON exposes the same labeled rows in `checks`. A configured
+preset can report an intentionally disabled capability as `off`. An `error`
+or `pending` check prevents an overall ready result. Use `list` for the
+recorded setup phase and `status NAME` for live health.
+
+A preset may ship a sibling executable named after its resolved filename with
+the suffix replaced by `.status` (for example, `coding.status`). Fleet invokes
+it with the same name and destination. It performs read-only checks and prints
+one JSON object keyed by operator-facing labels. Each row has a `state` of
+`ready`, `off`, `pending`, or `error` and a nonsecret `detail` string. The
+label `Chat` is reserved for Enso. A failed probe appears as a check error.
+Installations without a preset probe report native chat readiness.
+
+A preset can write a short, nonsecret current step to `ENSO_FLEET_PROGRESS`.
+On retry, fleet clears the previous manual instruction before launching the
+preset. While it runs, status displays the current step. To apply edited
+preset settings after setup, repeat the original command with `--reconfigure`:
+
+```sh
+enso fleet create iris --provider exe.dev --preset coding --reconfigure
+```
+
+This runs the preset on the enrolled installation and can change its services
+or jobs. Ordinary `status` only inspects them.
