@@ -28,6 +28,11 @@ use one bounded reader and are refused with `input exceeds N bytes` in the comma
 error output when they pass the limit. Limits count encoded bytes, not characters; input
 that is not UTF-8 is refused too.
 
+## Fleet
+
+`enso fleet init|add|create|list|status|remove` operates on the laptop inventory. See
+[Fleet management](fleet.md) for destinations, setup presets, and retries.
+
 ## Operating
 
 ```text
