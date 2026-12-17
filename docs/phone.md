@@ -1,0 +1,105 @@
+# Phone
+
+An installation can take voice calls. A voice provider runs the conversation and reaches
+Enso through a **phone broker**; Enso answers a small set of tools. The feature is optional
+and off unless `phone.enabled` is `true`.
+
+Enso does not carry audio, buy numbers, or talk to the voice provider. It dials out to the
+broker, as it does for Slack, so the installation needs no public address. The broker and
+the voice agent are set up outside Enso.
+
+## How a call reaches Enso
+
+1. A caller dials the number. The voice provider asks the broker how to open the call, and
+   the broker answers from the briefing Enso last sent it.
+2. During the call the voice agent calls tools. The broker forwards each one to Enso over
+   the link and returns Enso's result.
+3. A spoken request runs as an ordinary chat turn in the caller's own direct message.
+
+## Callers
+
+A caller is a phone number paired to a person's direct-message binding:
+
+```json
+"phone": {
+  "enabled": true,
+  "broker": "https://phone.example.com/a/ali",
+  "token": "…",
+  "callers": {
+    "+16045550123": { "name": "Shawn", "as": "slack:dm:U02ABCDEF" },
+    "+16045550199": { "name": "Gavin", "as": "telegram:123456" }
+  }
+}
+```
+
+`as` must be a `slack:dm:…` or `telegram:…` key present in
+[`bindings`](configuration.md#bindings); a channel cannot be a caller. The caller's requests
+run in the workspace that binding selects, in that direct message's session, with that
+person's access. A number that is not listed gets no tools.
+
+Turn the feature on or off with `enso config set phone.enabled true` or `false`, then
+restart the service. Turning it off closes the link; callers and other settings are kept.
+
+**Caller ID is not authentication.** The number is what the phone network reported, and it
+can be forged. Pair only numbers you would trust with that person's chat access, and treat
+this as a convenience, not a security boundary.
+
+## Tools
+
+| Tool | Arguments | Result |
+| --- | --- | --- |
+| `status` | none | The workspace's tasks: waiting on a person, in progress, queued, and finished in the last day |
+| `ticket` | `ref` | One task's title, stage, claim, and latest notes |
+| `ask` | `text` | Runs `text` as a chat turn; returns the answer, or a receipt when it takes longer than a few seconds |
+| `result` | `receipt` (optional) | The answer for a receipt, or for this call's latest request |
+
+`status` and `ticket` read the task board and run no model. A task counts as waiting on a
+person when it is flagged for attention, blocked, or in a human stage.
+
+`ask` posts `By phone: <text>` in the caller's direct message, then runs the turn there. The
+prompt carries a `[Phone — written by Enso]` note asking the agent to open with one or two
+plain spoken sentences. The whole reply is posted to the chat; the call receives at most
+1,500 characters of it. A request still running after eight seconds returns
+`{"state": "working", "receipt": "…"}`, and the turn continues whether or not the caller
+stays on the line. Results are kept in memory for the 50 most recent requests and are lost
+when the service restarts; the chat keeps the answer.
+
+Every result is an object with `ok`. A refusal is `{"ok": false, "error": "…"}` with a
+sentence the voice agent can say.
+
+## The opening briefing
+
+Enso sends the broker one entry per caller with a bound workspace: the caller's `name`, a
+`briefing` (the same text as `status`), and a `first_message` such as
+`Hi Shawn. 2 tasks are waiting on a person, 1 is in progress. What do you need?` It sends
+them when the link connects and again within a minute of any change. The broker serves the
+stored entry when a call starts, so the opening never waits on Enso.
+
+## The link
+
+Enso opens a WebSocket to `<broker>/link` with `Authorization: Bearer <token>` and
+reconnects with a growing delay, up to a minute. Messages are JSON text frames:
+
+| Direction | Message |
+| --- | --- |
+| Enso → broker | `{"type": "briefing", "callers": {"+1…": {"name", "briefing", "first_message"}}}` |
+| Broker → Enso | `{"type": "tool", "id", "tool", "caller", "call", "args"}` |
+| Enso → broker | `{"type": "result", "id", "result"}` |
+
+`caller` is the calling number in E.164 form and `call` identifies one call. The link starts
+with the service and reads `phone.enabled`, `phone.broker`, and `phone.token` then; restart
+the service after changing them. Caller changes apply to the next request.
+
+## Checking the setup
+
+```bash
+enso phone status [--json]
+```
+
+This prints the switch, each caller with their workspace, and what a call would open with
+now. It reads local state only: it places no call and does not contact the broker. `--json`
+returns `{ok, enabled, broker, installed, callers}`, where `installed` reports the `phone`
+extra and each caller has `{number, name, as, workspace, first_message, briefing}`.
+
+The link needs the `phone` extra (`aiohttp`). When it is missing, the service logs an error
+and runs without the phone.

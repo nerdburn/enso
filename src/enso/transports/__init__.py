@@ -101,6 +101,14 @@ class Transport(ABC):
         yield
 
     @abstractmethod
+    async def direct(self, user_id: str, user_name: str = "") -> tuple[str, Reply]:
+        """A person's direct-message conversation id and a reply handle for it.
+
+        Lets a request that arrived another way, such as a phone call, run and answer in
+        that person's own chat. Usable only while ``start`` is running.
+        """
+
+    @abstractmethod
     async def send(self, target: str, text: str, *, thread: str | None = None) -> str: ...
 
     async def send_rich(

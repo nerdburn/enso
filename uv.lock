@@ -332,6 +332,9 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+phone = [
+    { name = "aiohttp" },
+]
 slack = [
     { name = "aiohttp" },
     { name = "slack-bolt" },
@@ -359,6 +362,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "aiohttp", marker = "extra == 'phone'", specifier = ">=3.9" },
     { name = "aiohttp", marker = "extra == 'slack'", specifier = ">=3.9" },
     { name = "aiohttp", marker = "extra == 'web'", specifier = ">=3.9" },
     { name = "croniter", specifier = ">=1.0" },
@@ -371,7 +375,7 @@ requires-dist = [
     { name = "slack-bolt", marker = "extra == 'slack'", specifier = ">=1.28" },
     { name = "typer", specifier = ">=0.12" },
 ]
-provides-extras = ["slack", "telegram", "web"]
+provides-extras = ["slack", "telegram", "phone", "web"]
 
 [package.metadata.requires-dev]
 browser = [{ name = "playwright", specifier = ">=1.55" }]

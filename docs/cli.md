@@ -44,6 +44,7 @@ enso config unset PATH [--expected-hash HASH] [--json]
 enso providers [--json]             bundled provider, model, and effort choices
 enso slack manifest                 packaged app manifest, JSON on stdout
 enso connect start|status|cancel|finish  private owner pairing; see Connections for arguments
+enso phone status [--json]          the phone switch, callers, and opening briefing; see Phone
 enso models [--all] [--json]       look up OpenRouter models OpenCode can run
 enso doctor [--json] [--attention] [--notify] [--quiet] [--workspace NAME]
 enso update check|apply|status|recover  managed release checks and recovery; see Updates

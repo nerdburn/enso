@@ -1,0 +1,136 @@
+"""A workspace's task board as short spoken text, for a call's opening and its status tool.
+
+Everything here reads the database and the config; no model runs, so a call never waits
+on one for the state of the work.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+
+from .. import tasks
+from ..config import Config, PhoneCaller
+from ..formatting import preview
+from ..tasks import Task
+
+LISTED = 5  # tasks named per group; a caller hears the rest as a count
+TITLE_WIDTH = 70
+RECENT = timedelta(hours=24)
+MESSAGE_WIDTH = 240
+
+
+@dataclass(frozen=True)
+class Board:
+    """One workspace's unfinished tasks by who they wait on, plus what finished recently."""
+
+    person: tuple[Task, ...]  # flagged for attention, blocked, or in a human stage
+    running: tuple[Task, ...]  # held by a run
+    queued: tuple[Task, ...]
+    finished: tuple[Task, ...]
+
+
+def workspace_of(config: Config, caller: PhoneCaller) -> str | None:
+    """The workspace a caller's requests run in: the one their chat identity is bound to."""
+    return config.bindings.get(caller.identity)
+
+
+def board(config: Config, workspace: str) -> Board:
+    person: list[Task] = []
+    running: list[Task] = []
+    queued: list[Task] = []
+    for task in tasks.list_tasks(config.paths, workspace=workspace):
+        project = config.projects.get(task.project)
+        stage = next((s for s in project.stages if s.name == task.stage), None) if project else None
+        if task.attention or task.stage == "blocked" or (stage is not None and stage.human):
+            person.append(task)
+        elif task.claim_run_id:
+            running.append(task)
+        else:
+            queued.append(task)
+    since = datetime.now(UTC) - RECENT
+    cutoff = since.isoformat(timespec="microseconds")
+    finished = tuple(
+        task
+        for task in tasks.finished_tasks(
+            config.paths, since=since, limit=LISTED, stage="done", workspace=workspace
+        ).rows
+        if task.entered_stage_at >= cutoff
+    )
+    return Board(tuple(person), tuple(running), tuple(queued), finished)
+
+
+def _named(task: Task) -> str:
+    return f"{task.ref} {preview(task.title, TITLE_WIDTH)} ({task.stage})"
+
+
+def _group(label: str, found: tuple[Task, ...]) -> list[str]:
+    if not found:
+        return []
+    lines = [f"{label}: {len(found)}"]
+    lines += [f"- {_named(task)}" for task in found[:LISTED]]
+    if len(found) > LISTED:
+        lines.append(f"- and {len(found) - LISTED} more")
+    return lines
+
+
+def status_text(workspace: str, found: Board) -> str:
+    """The board as plain lines, most urgent group first."""
+    lines = [
+        *_group("Waiting on a person", found.person),
+        *_group("In progress", found.running),
+        *_group("Queued", found.queued),
+        *_group("Finished in the last day", found.finished),
+    ]
+    if not lines:
+        return f"Workspace {workspace} has no open tasks and nothing finished in the last day."
+    return "\n".join([f"Workspace {workspace}.", *lines])
+
+
+def _count(number: int, one: str, many: str) -> str:
+    return f"{number} {one if number == 1 else many}"
+
+
+def first_message(name: str, found: Board) -> str:
+    """The line the voice agent opens with, so the caller hears the state before asking."""
+    parts = []
+    if found.person:
+        parts.append(f"{_count(len(found.person), 'task is', 'tasks are')} waiting on a person")
+    if found.running:
+        parts.append(f"{_count(len(found.running), 'is', 'are')} in progress")
+    if found.finished:
+        parts.append(f"{len(found.finished)} finished in the last day")
+    state = ", ".join(parts) if parts else "Nothing is waiting on you"
+    return preview(f"Hi {name}. {state}. What do you need?", MESSAGE_WIDTH)
+
+
+def task_text(config: Config, workspace: str, ref: str) -> str:
+    """One task for the ``ticket`` tool; ``TaskError`` when it is not in this workspace."""
+    task = tasks.get(config.paths, tasks.parse_ref(ref), workspace=workspace)
+    lines = [f"{task.ref}: {task.title}", f"Stage: {task.stage}"]
+    if task.claim_run_id:
+        lines.append("An agent run is working on it now.")
+    if task.attention:
+        lines.append("It is flagged for a person.")
+    for event in tasks.events(config.paths, task.ref, limit=3):
+        if event.message:
+            lines.append(f"{event.kind} by {event.actor}: {preview(event.message, 300)}")
+    return "\n".join(lines)
+
+
+def callers(config: Config) -> dict[str, dict[str, str]]:
+    """What the broker serves at the start of a call, for every caller with a workspace."""
+    boards: dict[str, Board] = {}
+    payload: dict[str, dict[str, str]] = {}
+    for number, caller in config.phone.callers.items():
+        workspace = workspace_of(config, caller)
+        if workspace is None:
+            continue
+        if workspace not in boards:
+            boards[workspace] = board(config, workspace)
+        payload[number] = {
+            "name": caller.name,
+            "briefing": status_text(workspace, boards[workspace]),
+            "first_message": first_message(caller.name, boards[workspace]),
+        }
+    return payload

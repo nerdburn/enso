@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import json
 import logging
 import os
@@ -31,6 +32,7 @@ from ..connection_setup import PairingError, service_receiver
 from ..formatting import human_bytes
 from ..heartbeat.runner import HeartbeatRunner
 from ..jobs.runner import JobRunner
+from ..phone.service import PhoneService
 from ..runtime import Runtime
 from ..transport_registry import TRANSPORTS
 from ..transports import Transport
@@ -52,6 +54,7 @@ from .heartbeat import heartbeat_app
 from .jobs import job_app, runs_app
 from .knowledge import knowledge_app
 from .messaging import message_app, telegram_app
+from .phone import phone_app
 from .projects import project_app
 from .secrets import secret_app
 from .setup import setup_wizard
@@ -87,6 +90,7 @@ app.add_typer(project_app, name="project")
 app.add_typer(message_app, name="message")
 app.add_typer(slack_app, name="slack")
 app.add_typer(telegram_app, name="telegram")
+app.add_typer(phone_app, name="phone")
 app.add_typer(table_app, name="table")
 app.add_typer(web_app, name="web")
 app.add_typer(update_app, name="update")
@@ -154,6 +158,16 @@ def build_transports(config: Config) -> list[Transport]:
     return transports
 
 
+def _phone_service(runtime: Runtime, transports: list[Transport]) -> PhoneService | None:
+    """The phone link when it is enabled; a missing extra is logged, not fatal."""
+    if not runtime.config.phone.enabled:
+        return None
+    if importlib.util.find_spec("aiohttp") is None:
+        log.error("phone is enabled but its extra is not installed; install the phone extra")
+        return None
+    return PhoneService(runtime, transports)
+
+
 async def _serve(
     runtime: Runtime,
     transports: list[Transport],
@@ -171,6 +185,9 @@ async def _serve(
         asyncio.create_task(transport.start(runtime), name=f"transport:{transport.name}")
         for transport in transports
     ]
+    phone = _phone_service(runtime, transports)
+    if phone is not None:
+        tasks.append(asyncio.create_task(phone.run(), name="phone"))
     scheduler = asyncio.create_task(
         scheduling.minute_loop(
             {

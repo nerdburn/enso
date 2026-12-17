@@ -406,3 +406,11 @@ async def test_edit_non_parse_bad_request_propagates(transport: TelegramTranspor
 def test_safe_filename() -> None:
     assert safe_filename("../.hidden/report final.pdf") == "report_final.pdf"
     assert safe_filename("...") == ""
+
+
+async def test_direct_replies_in_the_users_private_chat(transport: TelegramTransport) -> None:
+    channel, reply = await transport.direct("123", "gavin")
+    await reply.send("hello")
+    assert channel == "123"
+    assert [(m["chat_id"], m["text"]) for m in _bot(transport).sent] == [(123, "hello")]
+    assert reply.origin_env()["ENSO_ORIGIN_USER_ID"] == "123"

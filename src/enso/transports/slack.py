@@ -481,6 +481,13 @@ class SlackTransport(Transport):
         finally:
             await _close_handler(handler)
 
+    async def direct(self, user_id: str, user_name: str = "") -> tuple[str, Reply]:
+        channel = await slack_cache.open_dm(self.paths, self.client, user_id)
+        reply = SlackReply(
+            self.client, channel, None, user_id=user_id, user_name=user_name, channel_name="dm"
+        )
+        return channel, reply
+
     async def send(self, target: str, text: str, *, thread: str | None = None) -> str:
         return await post_text(self.client, target, thread, text)
 

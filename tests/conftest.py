@@ -152,6 +152,10 @@ class FakeTransport(Transport):
             await asyncio.sleep(0.02)  # a stop that yields, like Telegram's last API call
             self.cleaned_up = True
 
+    async def direct(self, user_id: str, user_name: str = "") -> tuple[str, Reply]:
+        self.direct_reply = FakeReply()
+        return f"D{user_id}", self.direct_reply
+
     async def send(self, target: str, text: str, *, thread: str | None = None) -> str:
         self.sent.append((target, text))
         return str(len(self.sent))

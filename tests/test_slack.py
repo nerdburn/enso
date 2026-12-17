@@ -6,7 +6,7 @@ import asyncio
 from dataclasses import replace
 
 import pytest
-from conftest import ImmediateIngress
+from conftest import FakeSlack, ImmediateIngress
 
 from enso import commands, db
 from enso.config import Config
@@ -831,3 +831,15 @@ async def test_send_raises_a_slack_error_that_is_not_about_the_blocks() -> None:
     with pytest.raises(SlackApiError):
         await reply.send(LABELLED)
     assert len(client.calls) == 1
+
+
+async def test_direct_opens_the_users_dm_and_replies_there(config) -> None:
+    transport = SlackTransport(config.slack, config.paths)
+    client = FakeSlack(conversations_open={"channel": {"id": "D1"}})
+    transport._client = client
+    channel, reply = await transport.direct("U1", "gavin")
+    await reply.send("hello")
+    assert channel == "D1"
+    assert client.sent("conversations_open") == [{"users": "U1"}]
+    assert client.sent("chat_postMessage")[0]["channel"] == "D1"
+    assert reply.origin_env()["ENSO_ORIGIN_CHANNEL_NAME"] == "dm"

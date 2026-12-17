@@ -11,6 +11,10 @@ All notable changes to Enso are documented here, following
   `enso client status` and `enso client ticket KEY`. Use `enso client take KEY` and
   `enso client return KEY` to work locally on a reserved VM task. Shared checkouts group
   results by Lore project, and related repositories can read the board.
+- Optional voice calls: with `phone.enabled`, Enso links to a phone broker and answers a
+  voice agent's `status`, `ticket`, `ask`, and `result` tools for paired callers. A spoken
+  request runs in the caller's own direct message. `enso phone status` shows the setup. See
+  [Phone](docs/phone.md).
 - Agent jobs and stage jobs now see their provider-time allowance: ordinary agent prompts
   start with a `[Time — written by Enso]` line, the Task block gains a `Time:` line, and
   follow-up and repair turns state the time remaining.
