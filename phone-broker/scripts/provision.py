@@ -38,7 +38,8 @@ TOOLS = {
         {"text": ("The caller's question or request in their own words, with exact names.", True)},
     ),
     "result": (
-        "The answer to an earlier ask that was still working.",
+        "The answer to an earlier ask that was still working. Waits a few seconds for it; "
+        "call it again while it says working.",
         20,
         {"receipt": ("The receipt an earlier ask returned, if there was one.", False)},
     ),
