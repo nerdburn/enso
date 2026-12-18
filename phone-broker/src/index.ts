@@ -6,9 +6,13 @@ import { DurableObject, env, exports } from "cloudflare:workers";
 const TOOL_TIMEOUT_MS = 20_000;
 const TOOLS = new Set(["status", "ticket", "ask", "result"]);
 const AGENT_NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
+const KEYS = ["link", "webhook", "record"] as const;
+const KEPT_CALLS = 20; // finished calls held for an installation that is offline
+const TURN_CHARS = 2000;
+const CALL_CHARS = 200_000;
 
 type Caller = { name: string; briefing: string; first_message: string };
-type Keys = { link: string; webhook: string };
+type Keys = Partial<Record<(typeof KEYS)[number], string>>;
 type Json = Record<string, unknown>;
 
 async function sha256(text: string): Promise<string> {
@@ -46,16 +50,18 @@ export class Agent extends DurableObject {
 	// memory, so these never need to survive hibernation.
 	private waiting = new Map<string, (result: Json) => void>();
 
+	// Sets the keys given and keeps the rest, so one can be added or rotated alone.
 	async register(keys: Keys): Promise<void> {
-		await this.ctx.storage.put("keys", {
-			link: await sha256(keys.link),
-			webhook: await sha256(keys.webhook),
-		});
+		const stored = (await this.ctx.storage.get<Keys>("keys")) ?? {};
+		for (const kind of KEYS) {
+			if (keys[kind]) stored[kind] = await sha256(keys[kind]);
+		}
+		await this.ctx.storage.put("keys", stored);
 	}
 
 	async allows(kind: keyof Keys, presented: string): Promise<boolean> {
-		const keys = await this.ctx.storage.get<Keys>("keys");
-		return Boolean(keys && presented && sameDigest(keys[kind], await sha256(presented)));
+		const expected = (await this.ctx.storage.get<Keys>("keys"))?.[kind];
+		return Boolean(expected && presented && sameDigest(expected, await sha256(presented)));
 	}
 
 	// The installation's link. Authorization is checked by the Worker before forwarding.
@@ -63,6 +69,10 @@ export class Agent extends DurableObject {
 		for (const old of this.ctx.getWebSockets()) old.close(1012, "replaced by a newer link");
 		const pair = new WebSocketPair();
 		this.ctx.acceptWebSocket(pair[1]);
+		// Calls that ended while the installation was away.
+		for (const call of (await this.ctx.storage.list<string>({ prefix: "call:" })).values()) {
+			pair[1].send(call);
+		}
 		return new Response(null, { status: 101, webSocket: pair[0] });
 	}
 
@@ -76,6 +86,8 @@ export class Agent extends DurableObject {
 		}
 		if (parsed.type === "briefing" && parsed.callers && typeof parsed.callers === "object") {
 			await this.ctx.storage.put("callers", parsed.callers);
+		} else if (parsed.type === "recorded" && text(parsed.call)) {
+			await this.ctx.storage.delete(`call:${text(parsed.call)}`);
 		} else if (parsed.type === "result") {
 			const resolve = this.waiting.get(text(parsed.id));
 			const result = parsed.result;
@@ -114,6 +126,46 @@ export class Agent extends DurableObject {
 			dynamic_variables: variables,
 			conversation_config_override: { agent: { first_message: first } },
 		});
+	}
+
+	// A finished call from the voice provider's post-call webhook, reduced to what the
+	// installation records. Held until the installation acknowledges it.
+	async ended(body: string): Promise<void> {
+		const event = JSON.parse(body) as Json;
+		const data = (event.data ?? {}) as Json;
+		const id = text(data.conversation_id);
+		if (event.type !== "post_call_transcription" || !id) return;
+		const metadata = (data.metadata ?? {}) as Json;
+		const analysis = (data.analysis ?? {}) as Json;
+		const variables = ((data.conversation_initiation_client_data as Json | undefined)
+			?.dynamic_variables ?? {}) as Json;
+		const turns: { role: string; text: string }[] = [];
+		let size = 0;
+		for (const turn of Array.isArray(data.transcript) ? (data.transcript as Json[]) : []) {
+			const said = text(turn?.message).trim().slice(0, TURN_CHARS);
+			if (!said) continue;
+			size += said.length;
+			if (size > CALL_CHARS) break;
+			turns.push({ role: turn.role === "user" ? "caller" : "agent", text: said });
+		}
+		const call = JSON.stringify({
+			type: "call",
+			call: id,
+			caller:
+				text((metadata.phone_call as Json | undefined)?.external_number) ||
+				text(variables.system__caller_id),
+			started:
+				typeof metadata.start_time_unix_secs === "number" ? metadata.start_time_unix_secs : 0,
+			seconds: typeof metadata.call_duration_secs === "number" ? metadata.call_duration_secs : 0,
+			title: text(analysis.call_summary_title),
+			summary: text(analysis.transcript_summary),
+			turns,
+		});
+		const held = [...(await this.ctx.storage.list({ prefix: "call:" })).keys()];
+		const excess = held.slice(0, Math.max(0, held.length - KEPT_CALLS + 1));
+		if (excess.length) await this.ctx.storage.delete(excess);
+		await this.ctx.storage.put(`call:${id}`, call);
+		this.ctx.getWebSockets()[0]?.send(call);
 	}
 
 	async tool(tool: string, body: string): Promise<string> {
@@ -165,20 +217,19 @@ export default {
 		const parts = new URL(request.url).pathname.split("/").filter(Boolean);
 		const bearer = (request.headers.get("authorization") ?? "").replace(/^Bearer /, "");
 
-		// PUT /admin/a/<agent>  {link, webhook}: register or rotate an agent's keys.
+		// PUT /admin/a/<agent>  {link, webhook, record}: set or rotate any of an agent's keys.
 		if (parts[0] === "admin" && parts[1] === "a" && parts.length === 3) {
 			if (request.method !== "PUT") return refuse(405);
 			if (!env.ADMIN_TOKEN || !sameDigest(await sha256(bearer), await sha256(env.ADMIN_TOKEN))) {
 				return refuse(401);
 			}
-			const keys = await body(request);
-			if (!AGENT_NAME.test(parts[2]!) || !text(keys.link) || !text(keys.webhook)) {
-				return refuse(400);
+			const given = await body(request);
+			const keys: Keys = {};
+			for (const kind of KEYS) {
+				if (text(given[kind])) keys[kind] = text(given[kind]);
 			}
-			await exports.Agent.getByName(parts[2]!).register({
-				link: text(keys.link),
-				webhook: text(keys.webhook),
-			});
+			if (!AGENT_NAME.test(parts[2]!) || !Object.keys(keys).length) return refuse(400);
+			await exports.Agent.getByName(parts[2]!).register(keys);
 			return Response.json({ ok: true });
 		}
 
@@ -193,11 +244,18 @@ export default {
 			return agent.fetch(request);
 		}
 
-		// The voice provider's webhooks carry the agent's webhook secret in a header.
 		if (request.method !== "POST") return refuse(405);
-		if (!(await agent.allows("webhook", request.headers.get("x-phone-secret") ?? ""))) {
-			return refuse(401);
+		const secret = request.headers.get("x-phone-secret") ?? "";
+
+		// POST /a/<agent>/ended: the voice provider's post-call webhook, with its own key.
+		if (route === "ended") {
+			if (!(await agent.allows("record", secret))) return refuse(401);
+			await agent.ended(await request.text());
+			return Response.json({ ok: true });
 		}
+
+		// The voice provider's other webhooks carry the agent's webhook secret.
+		if (!(await agent.allows("webhook", secret))) return refuse(401);
 		const payload = await body(request);
 		if (route === "start") return json(await agent.start(text(payload.caller_id)));
 		if (parts[2] === "tool" && parts.length === 4 && TOOLS.has(parts[3]!)) {

@@ -8,15 +8,19 @@ deployment serves every agent. Enso's `docs/phone.md` owns the protocol and the 
 caller → Twilio number → ElevenLabs agent ──webhooks──▶ broker ◀──WebSocket── Enso on the VM
 ```
 
-| Route | Caller | Auth |
-| --- | --- | --- |
-| `PUT /admin/a/<agent>` `{link, webhook}` | operator | `Authorization: Bearer <ADMIN_TOKEN>` |
-| `GET /a/<agent>/link` (WebSocket) | Enso | `Authorization: Bearer <link key>` |
-| `POST /a/<agent>/start` | ElevenLabs, when a call starts | `x-phone-secret: <webhook key>` |
-| `POST /a/<agent>/tool/<status\|ticket\|ask\|result>` | ElevenLabs, during a call | `x-phone-secret: <webhook key>` |
+| Route                                                | Caller                         | Auth                                  |
+| ---------------------------------------------------- | ------------------------------ | ------------------------------------- |
+| `PUT /admin/a/<agent>` `{link, webhook, record}`     | operator                       | `Authorization: Bearer <ADMIN_TOKEN>` |
+| `GET /a/<agent>/link` (WebSocket)                    | Enso                           | `Authorization: Bearer <link key>`    |
+| `POST /a/<agent>/start`                              | ElevenLabs, when a call starts | `x-phone-secret: <webhook key>`       |
+| `POST /a/<agent>/tool/<status\|ticket\|ask\|result>` | ElevenLabs, during a call      | `x-phone-secret: <webhook key>`       |
+| `POST /a/<agent>/ended`                              | ElevenLabs, after a call       | `x-phone-secret: <record key>`        |
 
-Each agent has its own Durable Object holding SHA-256 hashes of its two keys, the latest
-briefing Enso sent, and the link socket. The broker stores no audio or transcripts. A
+Each agent has its own Durable Object holding SHA-256 hashes of its keys, the latest
+briefing Enso sent, and the link socket. The admin route sets the keys it is given and
+keeps the rest. The broker stores no audio. A finished call's transcript is held only until
+Enso acknowledges it, at most 20 calls per agent, so a call that ends while the
+installation is offline is delivered when it links again. A
 tool waits up to 20 seconds for Enso; with no installation linked it answers that the
 assistant is offline.
 
@@ -55,7 +59,11 @@ Needs `cf` 1.1 or newer; the scripts use the project's own copy.
    conversation-initiation webhook is `$BROKER/a/<agent>/start`, so other agents in the
    workspace are unaffected. Every tool's body binds `caller_id` and `conversation_id` to
    ElevenLabs system variables, so the model cannot choose them. It prints the ids and the
-   link key.
+   link key. It also gives the agent its own post-call webhook to `$BROKER/a/<agent>/ended`,
+   with a third key. For a line made before that existed:
+   ```bash
+   BROKER=… BROKER_ADMIN_TOKEN=… ELEVENLABS_API_KEY=… scripts/provision.py --record <agent> <elevenlabs agent id>
+   ```
 2. **Twilio number.** Buy a number, then import it into ElevenLabs and assign it:
    ```bash
    ELEVENLABS_API_KEY=… TWILIO_ACCOUNT_SID=… TWILIO_AUTH_TOKEN=… \
@@ -68,11 +76,14 @@ Needs `cf` 1.1 or newer; the scripts use the project's own copy.
      "broker": "$BROKER/a/<agent>",
      "token": "<link key>",
      "callers": { "+16045550123": { "name": "Shawn", "as": "slack:dm:U…" } },
-     "summary": ["sh", "-c", "lore status --context <context> | awk '/^## /{exit} {print}'"]
+     "summary": ["sh", "-c", "lore status --context <context> | awk '/^## /{exit} {print}'"],
+     "record": ["sh", "-c", "lore doc add \"$ENSO_CALL_FILE\" --title \"$ENSO_CALL_TITLE\" --from \"$ENSO_CALL_FROM\" --date \"$ENSO_CALL_DATE\" --context <context>"]
    }
    ```
    `summary` is optional: its output opens every call's briefing, so a fleet agent answers
-   with Lore's latest status summary already loaded. `enso phone status` shows each caller
+   with Lore's latest status summary already loaded. `record` is optional too: it files
+   each finished call's transcript in Lore, where it is folded like any other document.
+   `enso phone status` shows each caller
    and what a call would open with; the service log says `phone link connected`.
 
 Turn a line off with `enso config set phone.enabled false` and a service restart. The
@@ -83,4 +94,4 @@ number and the ElevenLabs agent are untouched.
 - A spoken PIN. Caller ID can be forged; pair only numbers you would trust with that
   person's chat access.
 - `PHONE=on|off` in an agent's conf, with number purchase and ElevenLabs setup from `bootstrap.sh`.
-- Call transcripts in Enso, and outbound calls.
+- Outbound calls.

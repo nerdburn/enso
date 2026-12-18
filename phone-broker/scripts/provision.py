@@ -5,7 +5,9 @@
 
 <agent> is the broker path; <Name> is who answers the phone, such as Athena. With
 --update <elevenlabs agent id> and the tool ids from the first run in TOOL_IDS (JSON), it
-rewrites that agent's prompt and tool descriptions and changes nothing else.
+rewrites that agent's prompt and tool descriptions and changes nothing else. With
+--record <agent> <elevenlabs agent id> it gives an existing line the post-call webhook
+that sends finished calls to the broker, rotating only that key.
 
 Prints JSON with the ElevenLabs ids and the link key Enso needs in `phone.token`. It always
 creates new ElevenLabs resources and rotates the agent's broker keys; it does not buy or
@@ -114,10 +116,57 @@ def update(agent_id: str, name: str, eleven: dict[str, str]) -> None:
     print(json.dumps({"updated": agent_id, "name": name}))
 
 
+def record(broker: str, agent: str, agent_id: str, eleven: dict[str, str]) -> str:
+    """Send this agent's finished calls to the broker; returns the webhook's id.
+
+    The webhook is the agent's own, so other agents in the workspace are unaffected. Its
+    key is separate from the tools' key because ElevenLabs stores this header in the clear.
+    """
+    key = secrets.token_hex(32)
+    call(
+        "PUT",
+        f"{broker}/admin/a/{agent}",
+        {"authorization": f"Bearer {os.environ['BROKER_ADMIN_TOKEN']}"},
+        {"record": key},
+    )
+    webhook_id = call(
+        "POST",
+        "https://api.elevenlabs.io/v1/workspace/webhooks",
+        eleven,
+        {
+            "settings": {
+                "auth_type": "hmac",
+                "name": f"enso_phone_{agent}_ended",
+                "webhook_url": f"{broker}/a/{agent}/ended",
+                "request_headers": {"x-phone-secret": key},
+            }
+        },
+    )["webhook_id"]
+    # The patch replaces workspace_overrides, so keep the start webhook already there.
+    current = call_get(f"{ELEVEN}/agents/{agent_id}", eleven)["platform_settings"]
+    overrides = current.get("workspace_overrides") or {}
+    overrides["webhooks"] = {
+        "post_call_webhook_id": webhook_id,
+        "events": ["transcript"],
+        "lite_payload": True,
+    }
+    call(
+        "PATCH",
+        f"{ELEVEN}/agents/{agent_id}",
+        eleven,
+        {"platform_settings": {"workspace_overrides": overrides}},
+    )
+    return webhook_id
+
+
 def main() -> None:
     eleven = {"xi-api-key": os.environ["ELEVENLABS_API_KEY"]}
     if len(sys.argv) == 4 and sys.argv[1] == "--update":
         update(sys.argv[2], sys.argv[3], eleven)
+        return
+    if len(sys.argv) == 4 and sys.argv[1] == "--record":
+        webhook_id = record(os.environ["BROKER"].rstrip("/"), sys.argv[2], sys.argv[3], eleven)
+        print(json.dumps({"agent": sys.argv[2], "elevenlabs_post_call_webhook_id": webhook_id}))
         return
     if len(sys.argv) != 3:
         sys.exit(__doc__)
@@ -185,6 +234,7 @@ def main() -> None:
             },
         },
     )
+    webhook_id = record(broker, agent, created["agent_id"], eleven)
     print(
         json.dumps(
             {
@@ -194,6 +244,7 @@ def main() -> None:
                 "elevenlabs_agent_id": created["agent_id"],
                 "elevenlabs_secret_id": secret_id,
                 "elevenlabs_tool_ids": tool_ids,
+                "elevenlabs_post_call_webhook_id": webhook_id,
             },
             indent=2,
         )

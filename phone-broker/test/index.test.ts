@@ -122,3 +122,84 @@ it("says the assistant is offline when no installation is linked", async () => {
 	});
 	expect((await webhook("offline", "tool/shell", { caller_id: NUMBER })).status).toBe(404);
 });
+
+const ENDED = {
+	type: "post_call_transcription",
+	data: {
+		conversation_id: "conv_9",
+		metadata: {
+			start_time_unix_secs: 1_797_000_000,
+			call_duration_secs: 95,
+			phone_call: { external_number: NUMBER },
+		},
+		analysis: { call_summary_title: "Launch date", transcript_summary: "Agreed on Friday." },
+		transcript: [
+			{ role: "agent", message: "Hi Shawn." },
+			{ role: "user", message: "Move the launch to Friday." },
+			{ role: "agent", message: null },
+		],
+	},
+};
+
+async function addRecordKey(agent: string): Promise<void> {
+	const response = await call(`/admin/a/${agent}`, {
+		method: "PUT",
+		headers: { authorization: "Bearer test-admin" },
+		body: JSON.stringify({ record: "tape" }),
+	});
+	expect(response.status).toBe(200);
+}
+
+it("holds a finished call until the installation records it", async () => {
+	await register("ended");
+	expect((await webhook("ended", "ended", ENDED, "tape")).status).toBe(401);
+	await addRecordKey("ended");
+	expect((await webhook("ended", "ended", ENDED, "hook")).status).toBe(401);
+	expect((await webhook("ended", "ended", ENDED, "tape")).status).toBe(200);
+	// Adding the record key kept the others.
+	expect((await webhook("ended", "start", { caller_id: NUMBER })).status).toBe(200);
+
+	const received = (socket: WebSocket) =>
+		new Promise<any>((resolve) =>
+			socket.addEventListener("message", (event) => resolve(JSON.parse(event.data as string)), {
+				once: true,
+			}),
+		);
+	const first = (await link("ended")).webSocket!;
+	const held = received(first);
+	first.accept();
+	expect(await held).toEqual({
+		type: "call",
+		call: "conv_9",
+		caller: NUMBER,
+		started: 1_797_000_000,
+		seconds: 95,
+		title: "Launch date",
+		summary: "Agreed on Friday.",
+		turns: [
+			{ role: "agent", text: "Hi Shawn." },
+			{ role: "caller", text: "Move the launch to Friday." },
+		],
+	});
+	first.send(JSON.stringify({ type: "recorded", call: "conv_9" }));
+	// A tool round trip proves the acknowledgement was handled before the next link.
+	first.addEventListener("message", (event) => {
+		const request = JSON.parse(event.data as string);
+		first.send(JSON.stringify({ type: "result", id: request.id, result: { ok: true } }));
+	});
+	await webhook("ended", "tool/status", { caller_id: NUMBER });
+
+	const second = (await link("ended")).webSocket!;
+	const types: string[] = [];
+	second.addEventListener("message", (event) => {
+		const request = JSON.parse(event.data as string);
+		types.push(request.type);
+		if (request.type === "tool") {
+			second.send(JSON.stringify({ type: "result", id: request.id, result: { ok: true } }));
+		}
+	});
+	second.accept();
+	await webhook("ended", "tool/status", { caller_id: NUMBER });
+	expect(types).toEqual(["tool"]);
+	second.close();
+});
