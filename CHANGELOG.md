@@ -13,9 +13,10 @@ All notable changes to Enso are documented here, following
   results by Lore project, and related repositories can read the board.
 - Optional voice calls: with `phone.enabled`, Enso links to a phone broker and answers a
   voice agent's `status`, `ticket`, `ask`, and `result` tools for paired callers. A spoken
-  request runs in the caller's own direct message. `phone.summary` names a command whose
-  output opens every call's briefing. `enso phone status` shows the setup. See
-  [Phone](docs/phone.md).
+  request runs in `phone.workspace`, or the caller's direct-message workspace, and is
+  answered on the call.
+  `phone.summary` names a command whose output opens every call's briefing.
+  `enso phone status` shows the setup. See [Phone](docs/phone.md).
 - Agent jobs and stage jobs now see their provider-time allowance: ordinary agent prompts
   start with a `[Time — written by Enso]` line, the Task block gains a `Time:` line, and
   follow-up and repair turns state the time remaining.

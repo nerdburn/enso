@@ -308,6 +308,7 @@ class PhoneConfig:
     token: str = ""
     callers: dict[str, PhoneCaller] = field(default_factory=dict)  # keyed by E.164 number
     summary: tuple[str, ...] = ()  # a command whose output opens every briefing
+    workspace: str = ""  # where calls run; empty means the caller's direct-message workspace
 
 
 @dataclass(frozen=True)
@@ -594,7 +595,7 @@ SETTINGS_KEYS = {
     "runs": ("keep", "max_age_days"),
     "web": ("host", "port", "knowledge", "hosts"),
     "heartbeat": ("enabled", "retention_days"),
-    "phone": ("enabled", "broker", "token", "callers", "summary"),
+    "phone": ("enabled", "broker", "token", "callers", "summary", "workspace"),
     "secrets": ("key_file",),
 }
 # JSON member names are arbitrary text. An ordinary one prints as itself; anything else is
@@ -1346,6 +1347,10 @@ def _parse_phone(raw: dict, bound: object, problems: list[str]) -> PhoneConfig:
             problems.append(f"{where}.as names {identity}, which has no binding")
             continue
         callers[number] = PhoneCaller(name=name.strip(), identity=identity)
+    workspace = raw.get("workspace", "")
+    if not isinstance(workspace, str):
+        problems.append("phone.workspace must be a workspace name")
+        workspace = ""
     summary = raw.get("summary", [])
     if not isinstance(summary, list) or not all(isinstance(a, str) and a for a in summary):
         problems.append("phone.summary must be a command as a list of non-empty strings")
@@ -1356,6 +1361,7 @@ def _parse_phone(raw: dict, bound: object, problems: list[str]) -> PhoneConfig:
         token=values["token"],
         callers=callers,
         summary=tuple(summary),
+        workspace=workspace.strip(),
     )
 
 

@@ -73,8 +73,12 @@ class Board:
 
 
 def workspace_of(config: Config, caller: PhoneCaller) -> str | None:
-    """The workspace a caller's requests run in: the one their chat identity is bound to."""
-    return config.bindings.get(caller.identity)
+    """Where a caller's requests run: ``phone.workspace``, else their chat identity's.
+
+    The identity must still be bound either way; it is what admits the caller.
+    """
+    bound = config.bindings.get(caller.identity)
+    return (config.phone.workspace or bound) if bound else None
 
 
 def board(config: Config, workspace: str) -> Board:

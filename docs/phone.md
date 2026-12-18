@@ -14,7 +14,8 @@ the voice agent are set up outside Enso.
    the broker answers from the briefing Enso last sent it.
 2. During the call the voice agent calls tools. The broker forwards each one to Enso over
    the link and returns Enso's result.
-3. A spoken request runs as an ordinary chat turn in the caller's own direct message.
+3. A spoken request runs as a turn admitted by the caller's chat identity. Its answer is
+   spoken on the call, not posted to the chat.
 
 ## Callers
 
@@ -33,9 +34,14 @@ A caller is a phone number paired to a person's direct-message binding:
 ```
 
 `as` must be a `slack:dm:…` or `telegram:…` key present in
-[`bindings`](configuration.md#bindings); a channel cannot be a caller. The caller's requests
-run in the workspace that binding selects, in that direct message's session, with that
-person's access. A number that is not listed gets no tools.
+[`bindings`](configuration.md#bindings); a channel cannot be a caller. The binding admits
+the caller, and an answer the call never collects is posted to that direct message. A
+number that is not listed gets no tools.
+
+Calls run in `phone.workspace` when it is set, so every caller reaches the same project
+workspace, with its task board, tools and policy. Without it, each caller's requests run in
+the workspace their direct-message binding selects. A workspace with a more permissive
+policy than the caller's direct messages gives a paired number that access too.
 
 Turn the feature on or off with `enso config set phone.enabled true` or `false`, then
 restart the service. Turning it off closes the link; callers and other settings are kept.
@@ -50,19 +56,24 @@ this as a convenience, not a security boundary.
 | --- | --- | --- |
 | `status` | none | The workspace's tasks: waiting on a person, in progress, queued, and finished in the last day |
 | `ticket` | `ref` | One task's title, stage, claim, and latest notes |
-| `ask` | `text` | Runs `text` as a chat turn; returns the answer, or a receipt when it takes longer than a few seconds |
+| `ask` | `text` | Runs `text` as a turn; returns the answer, or a receipt when it takes longer than a few seconds |
 | `result` | `receipt` (optional) | The answer for a receipt, or for this call's latest request |
 
 `status` and `ticket` read the task board and run no model. A task counts as waiting on a
 person when it is flagged for attention, blocked, or in a human stage.
 
-`ask` posts `By phone: <text>` in the caller's direct message, then runs the turn there. The
-prompt carries a `[Phone — written by Enso]` note asking the agent to open with one or two
-plain spoken sentences. The whole reply is posted to the chat; the call receives at most
-1,500 characters of it. A request still running after eight seconds returns
-`{"state": "working", "receipt": "…"}`, and the turn continues whether or not the caller
-stays on the line. Results are kept in memory for the 50 most recent requests and are lost
-when the service restarts; the chat keeps the answer.
+`ask` runs the turn in the call workspace, in a session kept for that caller's calls and
+separate from what they type in the chat. The
+prompt carries a `[Phone — written by Enso]` note asking the agent for a few plain spoken
+sentences. The answer goes to the call, up to 4,000 characters, and the chat stays quiet:
+no question, progress, or reply is posted while the call can still collect it. A request
+still running after eight seconds returns `{"state": "working", "receipt": "…"}`; `result`
+then waits up to eight seconds each time it is called, so the voice agent can stay on the
+line until the answer arrives. The turn continues if the caller hangs up. An outcome the
+call has not collected three minutes after it finished is posted to the caller's direct
+message as `From your call, you asked: …` so it is not lost. Files an agent sends always go
+to the chat. Results are kept in memory for the 50 most recent requests; a service restart
+drops any not yet collected.
 
 Every result is an object with `ok`. A refusal is `{"ok": false, "error": "…"}` with a
 sentence the voice agent can say.

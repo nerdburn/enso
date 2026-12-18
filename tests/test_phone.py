@@ -195,6 +195,7 @@ async def test_ask_runs_as_the_callers_direct_message(
     phone_runtime: Runtime, enso_home: Paths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     script(tmp_path, monkeypatch, "Two are blocked.\n\n- EN-001\n- EN-002")
+    monkeypatch.setattr("enso.phone.service.UNHEARD_WAIT", 0.05)
     slack = FakeTransport()
     service = PhoneService(phone_runtime, [slack])
 
@@ -205,16 +206,32 @@ async def test_ask_runs_as_the_callers_direct_message(
         "state": "done",
         "answer": "Two are blocked.\n\n- EN-001\n- EN-002",
     }
-    # The chat holds the spoken question and the whole answer, in the caller's own DM session.
-    assert slack.direct_reply.sent == [
-        "By phone: what is blocked?",
-        "Two are blocked.\n\n- EN-001\n- EN-002",
-    ]
-    assert [s.provider for s in db.get_sessions(enso_home, "slack:DU1")] == ["claude"]
+    # The call has the answer, so the chat stays quiet; the turn still used the DM's session.
+    await asyncio.sleep(0.2)
+    assert slack.direct_reply.sent == []
+    # Calls keep their own session, apart from the caller's typed direct messages.
+    assert [s.provider for s in db.get_sessions(enso_home, "slack:phone-U1")] == ["claude"]
+    assert db.get_sessions(enso_home, "slack:DU1") == []
     # A later check from the same call finds it; another call does not.
     assert (await service.handle(request("result")))["answer"].startswith("Two are blocked.")
     other = await service.handle(request("result", call="call-2"))
     assert other == {"ok": False, "error": "There is no request from this call to report on."}
+
+
+async def test_calls_run_in_the_phone_workspace_when_one_is_set(
+    phone_runtime: Runtime, enso_home: Paths, raw_config_both: dict
+) -> None:
+    enso_home.workspace("project").mkdir(parents=True)
+    raw_config_both["phone"]["workspace"] = "project"
+    config, problems, _ = parse_config(raw_config_both, enso_home)
+    assert config is not None, problems
+    runtime = Runtime(config)
+    runtime.transport_ready("slack")
+    service = PhoneService(runtime, [FakeTransport()])
+
+    assert "Workspace project" in (await service.handle(request("status")))["text"]
+    assert (await service.handle(request("ask", text="hello")))["state"] == "done"
+    assert [s.workspace for s in db.get_sessions(enso_home, "slack:phone-U1")] == ["project"]
 
 
 async def test_ask_tells_the_agent_it_is_a_phone_call(
@@ -241,6 +258,21 @@ async def test_a_slow_answer_returns_a_receipt_then_the_result(
     ] == "working":
         await asyncio.sleep(0.05)
     assert later["state"] == "done"
+
+
+async def test_an_answer_the_call_never_collected_goes_to_chat(
+    phone_runtime: Runtime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("enso.phone.service.ASK_WAIT", 0.05)
+    monkeypatch.setattr("enso.phone.service.UNHEARD_WAIT", 0.05)
+    slack = FakeTransport()
+    service = PhoneService(phone_runtime, [slack])
+
+    first = await service.handle(request("ask", text="sleep 0.3"))
+    assert first["state"] == "working"  # the caller hangs up before it finishes
+    while not slack.direct_reply.sent:
+        await asyncio.sleep(0.05)
+    assert slack.direct_reply.sent[0].startswith("From your call, you asked: sleep 0.3\n\n")
 
 
 async def test_ask_waits_for_the_chat_connection(phone_runtime: Runtime) -> None:

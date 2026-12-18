@@ -2,9 +2,9 @@
 
 The broker faces the voice provider on the public internet; this installation only dials
 out, as it does for Slack. A caller is a phone number paired to a chat identity. Their
-spoken request runs as a turn in that identity's own direct message, so it has the same
-workspace, session, permissions and tools as if they had typed it, and the full answer
-lands in that chat while a short one is read aloud.
+spoken request runs as a turn admitted by that identity, in ``phone.workspace`` or else the
+identity's own workspace, with a session kept for that caller's calls. The answer goes to
+the call, not the chat; it is posted to the chat only when the call never collected it.
 
 Caller ID is not proof of who is calling. The broker passes the number the phone network
 reported; treat the pairing as a convenience for trusted numbers until a spoken PIN exists.
@@ -34,8 +34,9 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-ASK_WAIT = 8.0  # seconds a call holds for an answer before it gets a receipt instead
-SPOKEN_LIMIT = 1500  # characters of an answer handed to the voice agent
+ASK_WAIT = 8.0  # seconds a tool holds for an answer before it reports "working" instead
+UNHEARD_WAIT = 180.0  # seconds a finished answer waits for the call before going to chat
+SPOKEN_LIMIT = 4000  # characters of an answer handed to the voice agent
 KEPT_ASKS = 50
 BRIEFING_INTERVAL = 60.0
 SUMMARY_INTERVAL = 600.0
@@ -44,9 +45,9 @@ QUEUED_PREFIX = "Queued (#"
 
 PHONE_NOTE = (
     "[Phone — written by Enso]\n"
-    "{name} said this on a phone call and will hear your reply read aloud. Open with one "
-    "or two plain sentences that answer it, with no Markdown, links, or code in them. Put "
-    "any detail after that; the whole reply is posted to this chat."
+    "{name} said this on a phone call and will hear your reply read aloud; it is not "
+    "posted to this chat. Answer in a few plain spoken sentences, with no Markdown, links, "
+    "lists, or code. Lead with the answer and keep only the detail worth saying aloud."
 )
 
 
@@ -60,20 +61,24 @@ class Ask:
     timeout: int
     answer: str = ""
     notice: str = ""  # the last plain send: a queue position, an error, or "(No response)"
+    heard: bool = False  # the call collected the outcome, so the chat does not need it
     done: asyncio.Event = field(default_factory=asyncio.Event)
 
     def result(self) -> dict[str, Any]:
+        """The outcome for the call; collecting a finished one marks it heard."""
         if self.answer:
+            self.heard = True
             return {"state": "done", "answer": spoken(self.answer)}
         if self.notice and not self.notice.startswith(QUEUED_PREFIX):
+            self.heard = True
             return {"state": "failed", "answer": spoken(self.notice)}
         if self.timeout and time.monotonic() - self.started > self.timeout:
             return {"state": "failed", "answer": "It did not finish in time."}
         return {
             "state": "working",
             "receipt": self.receipt,
-            "note": "Still working. Check again with the result tool; the full answer "
-            "will also be posted to the caller's chat.",
+            "note": "Still working. Stay on the line with the caller and call the result "
+            "tool again; it waits for the answer.",
         }
 
 
@@ -82,11 +87,15 @@ def spoken(text: str) -> str:
     text = text.strip()
     if len(text) <= SPOKEN_LIMIT:
         return text
-    return text[:SPOKEN_LIMIT].rsplit(" ", 1)[0] + " … The full answer is in the chat."
+    return text[:SPOKEN_LIMIT].rsplit(" ", 1)[0] + " … (The rest was too long to read out.)"
 
 
 class PhoneReply(Reply):
-    """The caller's chat reply handle, also recording the outcome for the call."""
+    """Holds a phone request's outcome for the call and keeps the chat quiet.
+
+    Progress, the answer and errors are recorded, not posted. Files cannot be read
+    aloud, so they still go to the caller's chat.
+    """
 
     def __init__(self, inner: Reply, ask: Ask):
         self._inner = inner
@@ -98,30 +107,29 @@ class PhoneReply(Reply):
         self._ask.notice = text
         if not text.startswith(QUEUED_PREFIX):
             self._ask.done.set()
-        return await self._inner.send(text)
+        return ""
 
     async def send_rich(self, message: OutboundMessage) -> str:
-        return await self._inner.send_rich(message)
+        return await self.send(message.fallback_text)
 
     async def deliver(self, text: str, message: OutboundMessage | None = None) -> None:
         self._ask.answer = text.strip() or (message.fallback_text if message else "")
         self._ask.done.set()
-        await self._inner.deliver(text, message)
 
     async def send_file(self, path: str, caption: str = "") -> str:
         return await self._inner.send_file(path, caption)
 
     async def status_post(self, text: str) -> str:
-        return await self._inner.status_post(text)
+        return ""
 
     async def status_edit(self, message_id: str, text: str) -> None:
-        await self._inner.status_edit(message_id, text)
+        return None
 
     async def status_delete(self, message_id: str) -> None:
-        await self._inner.status_delete(message_id)
+        return None
 
     async def typing(self) -> None:
-        await self._inner.typing()
+        return None
 
     def origin_env(self) -> dict[str, str]:
         return self._inner.origin_env()
@@ -139,6 +147,7 @@ class PhoneService:
         self._transports = {transport.name: transport for transport in transports}
         self._asks: OrderedDict[str, Ask] = OrderedDict()
         self._summary = ""  # the last output of phone.summary, kept through failures
+        self._unheard: set[asyncio.Task[None]] = set()
 
     # -- Tools ----------------------------------------------------------------
 
@@ -163,9 +172,13 @@ class PhoneService:
                 )
                 return {"ok": True, "text": text}
             if tool == "ask":
-                return await self._ask(config, caller, request, str(args.get("text") or ""))
+                return await self._ask(
+                    config, caller, workspace, request, str(args.get("text") or "")
+                )
             if tool == "result":
-                return self._result(str(request.get("call") or ""), str(args.get("receipt") or ""))
+                return await self._result(
+                    str(request.get("call") or ""), str(args.get("receipt") or "")
+                )
             raise PhoneError(f"There is no {tool or 'unnamed'} tool.")
         except (PhoneError, TaskError) as exc:
             return {"ok": False, "error": str(exc)}
@@ -178,7 +191,12 @@ class PhoneService:
         return caller
 
     async def _ask(
-        self, config: Config, caller: PhoneCaller, request: dict[str, Any], text: str
+        self,
+        config: Config,
+        caller: PhoneCaller,
+        workspace: str,
+        request: dict[str, Any],
+        text: str,
     ) -> dict[str, Any]:
         text = text.strip()
         if not text:
@@ -188,7 +206,7 @@ class PhoneService:
         transport = self._transports.get(name)
         if transport is None or name not in self.runtime.ready_transports:
             raise PhoneError(f"The {name} connection is not ready; try again in a moment.")
-        channel, inner = await transport.direct(user_id, caller.name)
+        _, inner = await transport.direct(user_id, caller.name)
         ask = Ask(
             receipt=uuid.uuid4().hex[:8],
             call=str(request.get("call") or ""),
@@ -198,33 +216,49 @@ class PhoneService:
         self._asks[ask.receipt] = ask
         while len(self._asks) > KEPT_ASKS:
             self._asks.popitem(last=False)
-        # The spoken words go into the chat first, so the answer below them has its question.
-        message_id = await inner.send(f"By phone: {text}")
+        # The caller's identity admits the turn, but calls keep a conversation of their own:
+        # one session per caller across calls, apart from what they type in the chat.
         turn = Turn(
             transport=name,
-            channel=channel,
+            channel=f"phone-{user_id}",
             thread=None,
-            message_id=message_id or f"phone-{ask.receipt}",
+            message_id=f"phone-{ask.receipt}",
             user_id=user_id,
             user_name=caller.name,
             text=text,
             is_dm=True,
             context=PHONE_NOTE.format(name=caller.name),
-            channel_name="dm",
+            channel_name="phone",
+            workspace=workspace,
         )
         await self.runtime.submit(turn, PhoneReply(inner, ask))
+        task = asyncio.create_task(self._post_unheard(inner, ask, text), name="phone:unheard")
+        self._unheard.add(task)
+        task.add_done_callback(self._unheard.discard)
+        return {"ok": True, **await self._wait(ask)}
+
+    @staticmethod
+    async def _wait(ask: Ask) -> dict[str, Any]:
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(ask.done.wait(), ASK_WAIT)
-        return {"ok": True, **ask.result()}
+        return ask.result()
 
-    def _result(self, call: str, receipt: str) -> dict[str, Any]:
+    @staticmethod
+    async def _post_unheard(inner: Reply, ask: Ask, text: str) -> None:
+        """Post an outcome the call never collected, so a hang-up does not lose it."""
+        await ask.done.wait()
+        await asyncio.sleep(UNHEARD_WAIT)
+        if not ask.heard and (outcome := ask.answer or ask.notice):
+            await inner.deliver(f"From your call, you asked: {text}\n\n{outcome}")
+
+    async def _result(self, call: str, receipt: str) -> dict[str, Any]:
         ask = self._asks.get(receipt)
         if ask is None:
             # The voice agent may not repeat a receipt exactly; fall back to this call's latest.
             ask = next((a for a in reversed(self._asks.values()) if a.call == call), None)
         if ask is None or ask.call != call:
             raise PhoneError("There is no request from this call to report on.")
-        return {"ok": True, **ask.result()}
+        return {"ok": True, **await self._wait(ask)}
 
     # -- Link -----------------------------------------------------------------
 
