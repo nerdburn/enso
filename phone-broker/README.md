@@ -44,9 +44,11 @@ Needs `cf` 1.1 or newer; the scripts use the project's own copy.
 1. **Keys, ElevenLabs agent and tools.** With the broker URL, its admin token and an
    ElevenLabs API key in the environment:
    ```bash
-   BROKER=… BROKER_ADMIN_TOKEN=… ELEVENLABS_API_KEY=… scripts/provision.py <agent>
+   BROKER=… BROKER_ADMIN_TOKEN=… ELEVENLABS_API_KEY=… scripts/provision.py <agent> <Name>
    ```
-   `<agent>` is lowercase letters, digits and hyphens. The script registers fresh broker
+   `<agent>` is lowercase letters, digits and hyphens; `<Name>` is who answers the phone,
+   such as Athena. The voice speaks as that agent in the first person and never mentions
+   a second agent behind it. The script registers fresh broker
    keys (running it again rotates them and creates a second ElevenLabs agent), stores the
    webhook key as an ElevenLabs workspace secret, and creates the four webhook tools and an
    agent whose prompt is [`voice-prompt.md`](voice-prompt.md). The agent's own
