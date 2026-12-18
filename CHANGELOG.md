@@ -5,6 +5,8 @@ All notable changes to Enso are documented here, following
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-18
+
 ### Added
 
 - Inspect Lore tickets and remote workflow tasks from a mapped checkout with
@@ -29,6 +31,11 @@ All notable changes to Enso are documented here, following
   writing agent prompts: goals and completion criteria, `effort` instead of emphatic
   wording, and checks instead of "double-check" instructions. This guidance reaches
   existing homes through normal bundle updates; existing preset job prompts are unchanged.
+
+### Fixed
+
+- The protected-file check on a task's changes reads the whole changed-file list. A long
+  diff, such as a base merge into a build branch, no longer makes the check fail.
 
 ## [0.6.1] - 2026-11-27
 
