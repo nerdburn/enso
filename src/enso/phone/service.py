@@ -38,6 +38,7 @@ ASK_WAIT = 8.0  # seconds a call holds for an answer before it gets a receipt in
 SPOKEN_LIMIT = 1500  # characters of an answer handed to the voice agent
 KEPT_ASKS = 50
 BRIEFING_INTERVAL = 60.0
+SUMMARY_INTERVAL = 600.0
 RECONNECT_MAX = 60.0
 QUEUED_PREFIX = "Queued (#"
 
@@ -137,6 +138,7 @@ class PhoneService:
         self.runtime = runtime
         self._transports = {transport.name: transport for transport in transports}
         self._asks: OrderedDict[str, Ask] = OrderedDict()
+        self._summary = ""  # the last output of phone.summary, kept through failures
 
     # -- Tools ----------------------------------------------------------------
 
@@ -153,7 +155,8 @@ class PhoneService:
                 raise PhoneError("This number's chat identity is no longer bound to a workspace.")
             if tool == "status":
                 found = await asyncio.to_thread(briefing.board, config, workspace)
-                return {"ok": True, "text": briefing.status_text(workspace, found)}
+                status = briefing.status_text(workspace, found)
+                return {"ok": True, "text": briefing.with_summary(self._summary, status)}
             if tool == "ticket":
                 text = await asyncio.to_thread(
                     briefing.task_text, config, workspace, str(args.get("ref") or "")
@@ -229,6 +232,22 @@ class PhoneService:
         """Hold the broker connection for the life of the service, reconnecting on loss."""
         import aiohttp
 
+        summarizer = asyncio.create_task(self._refresh_summary(), name="phone:summary")
+        try:
+            await self._link(aiohttp)
+        finally:
+            summarizer.cancel()
+            await asyncio.gather(summarizer, return_exceptions=True)
+
+    async def _refresh_summary(self) -> None:
+        """Rerun the summary command on a timer so a call opens with a recent one."""
+        while True:
+            found = await asyncio.to_thread(briefing.run_summary, self.runtime.config)
+            if found is not None:
+                self._summary = found
+            await asyncio.sleep(SUMMARY_INTERVAL)
+
+    async def _link(self, aiohttp: Any) -> None:
         delay = 1.0
         while True:
             phone = self.runtime.config.phone
@@ -289,7 +308,9 @@ class PhoneService:
         sent = ""
         while True:
             try:
-                payload = await asyncio.to_thread(briefing.callers, self.runtime.config)
+                payload = await asyncio.to_thread(
+                    briefing.callers, self.runtime.config, self._summary
+                )
             except Exception:
                 log.exception("could not build the phone briefing")
             else:

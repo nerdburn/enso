@@ -43,7 +43,8 @@ contact a transport, or install the background service. Put the chosen bin direc
 pass installer options after `sh -s --` when piping the download to the shell.
 
 The default extras are `slack,telegram,web`; use `--extras slack,web` to select features, or
-`--extras ''` for the base CLI. Without `web`, the base CLI and `enso web status|stop|uninstall`
+`--extras ''` for the base CLI. `phone` is a fourth extra for [voice calls](phone.md); its one
+dependency already comes with `slack` and `web`, so only an installation without both needs it. Without `web`, the base CLI and `enso web status|stop|uninstall`
 still work; `enso web start` and `install` explain the missing feature. A local installation
 can save its future update source with `--feed URL`; otherwise it follows the official GitHub
 feed, even when the manifest was a downloaded local file.

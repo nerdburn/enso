@@ -18,7 +18,8 @@ def status(as_json: bool = JSON_FLAG) -> None:
     """Show the switch, each caller, and what a call would open with right now."""
     config = load(Paths.from_env(), as_json=as_json)
     phone = config.phone
-    briefings = briefing.callers(config)
+    summary = briefing.run_summary(config)
+    briefings = briefing.callers(config, summary or "")
     callers = [
         {
             "number": number,
@@ -35,6 +36,7 @@ def status(as_json: bool = JSON_FLAG) -> None:
         "enabled": phone.enabled,
         "broker": phone.broker,
         "installed": importlib.util.find_spec("aiohttp") is not None,
+        "summary": {"configured": bool(phone.summary), "ok": summary is not None},
         "callers": callers,
     }
     if as_json:
@@ -45,6 +47,8 @@ def status(as_json: bool = JSON_FLAG) -> None:
         typer.echo(f"Broker: {phone.broker}")
     if not result["installed"]:
         typer.echo("The phone extra is not installed.")
+    if summary is None:
+        typer.echo("The summary command failed; briefings keep the last summary it produced.")
     for entry in callers:
         typer.echo(
             f"\n{entry['number']}  {entry['name']}  as {entry['as']}"

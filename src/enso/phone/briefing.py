@@ -6,6 +6,8 @@ on one for the state of the work.
 
 from __future__ import annotations
 
+import logging
+import subprocess
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -18,6 +20,46 @@ LISTED = 5  # tasks named per group; a caller hears the rest as a count
 TITLE_WIDTH = 70
 RECENT = timedelta(hours=24)
 MESSAGE_WIDTH = 240
+SUMMARY_LIMIT = 3000  # characters of the summary command's output a briefing carries
+SUMMARY_TIMEOUT = 120.0
+
+log = logging.getLogger(__name__)
+
+
+def run_summary(config: Config) -> str | None:
+    """The configured summary command's output, or ``None`` when it failed.
+
+    The command runs from the Enso home with the service's environment. A failure is
+    logged and returns ``None`` so the caller keeps the last summary it had.
+    """
+    command = config.phone.summary
+    if not command:
+        return ""
+    try:
+        done = subprocess.run(
+            command,
+            cwd=config.paths.home,
+            capture_output=True,
+            text=True,
+            timeout=SUMMARY_TIMEOUT,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        log.warning("phone summary command failed: %s", exc)
+        return None
+    if done.returncode != 0:
+        log.warning(
+            "phone summary command exited %s: %s", done.returncode, preview(done.stderr, 300)
+        )
+        return None
+    text = done.stdout.strip()
+    if len(text) > SUMMARY_LIMIT:
+        text = text[:SUMMARY_LIMIT].rsplit("\n", 1)[0].rstrip() + "\n…"
+    return text
+
+
+def with_summary(summary: str, status: str) -> str:
+    return f"{summary}\n\nTask board: {status}" if summary else status
 
 
 @dataclass(frozen=True)
@@ -91,7 +133,7 @@ def _count(number: int, one: str, many: str) -> str:
     return f"{number} {one if number == 1 else many}"
 
 
-def first_message(name: str, found: Board) -> str:
+def first_message(name: str, found: Board, summary: str = "") -> str:
     """The line the voice agent opens with, so the caller hears the state before asking."""
     parts = []
     if found.person:
@@ -100,7 +142,12 @@ def first_message(name: str, found: Board) -> str:
         parts.append(f"{_count(len(found.running), 'is', 'are')} in progress")
     if found.finished:
         parts.append(f"{len(found.finished)} finished in the last day")
-    state = ", ".join(parts) if parts else "Nothing is waiting on you"
+    if parts:
+        state = ", ".join(parts)
+    elif summary:
+        state = "I have the latest project summary"
+    else:
+        state = "Nothing is waiting on you"
     return preview(f"Hi {name}. {state}. What do you need?", MESSAGE_WIDTH)
 
 
@@ -118,7 +165,7 @@ def task_text(config: Config, workspace: str, ref: str) -> str:
     return "\n".join(lines)
 
 
-def callers(config: Config) -> dict[str, dict[str, str]]:
+def callers(config: Config, summary: str = "") -> dict[str, dict[str, str]]:
     """What the broker serves at the start of a call, for every caller with a workspace."""
     boards: dict[str, Board] = {}
     payload: dict[str, dict[str, str]] = {}
@@ -130,7 +177,7 @@ def callers(config: Config) -> dict[str, dict[str, str]]:
             boards[workspace] = board(config, workspace)
         payload[number] = {
             "name": caller.name,
-            "briefing": status_text(workspace, boards[workspace]),
-            "first_message": first_message(caller.name, boards[workspace]),
+            "briefing": with_summary(summary, status_text(workspace, boards[workspace])),
+            "first_message": first_message(caller.name, boards[workspace], summary),
         }
     return payload

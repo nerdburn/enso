@@ -75,6 +75,18 @@ Enso sends the broker one entry per caller with a bound workspace: the caller's 
 them when the link connects and again within a minute of any change. The broker serves the
 stored entry when a call starts, so the opening never waits on Enso.
 
+`phone.summary` adds a project summary from outside Enso, such as a project-memory tool's
+status report. It is a command as a list of arguments. Enso runs it from the Enso home when
+the service starts and every ten minutes after, and puts its output (up to 3,000
+characters, cut at a line) ahead of the task board in every caller's `briefing` and in
+`status`. When the command fails or takes over two minutes, Enso logs a warning and keeps
+the last output. With a summary and nothing waiting, the opening line says the latest
+project summary is loaded. The summary is the same for every caller on the installation.
+
+```json
+"summary": ["sh", "-c", "lore status --context acme | awk '/^## /{exit} {print}'"]
+```
+
 ## The link
 
 Enso opens a WebSocket to `<broker>/link` with `Authorization: Bearer <token>` and
@@ -97,9 +109,10 @@ enso phone status [--json]
 ```
 
 This prints the switch, each caller with their workspace, and what a call would open with
-now. It reads local state only: it places no call and does not contact the broker. `--json`
-returns `{ok, enabled, broker, installed, callers}`, where `installed` reports the `phone`
-extra and each caller has `{number, name, as, workspace, first_message, briefing}`.
+now. It runs the summary command and reads local state: it places no call and does not
+contact the broker. `--json` returns `{ok, enabled, broker, installed, summary, callers}`,
+where `installed` reports the `phone` extra, `summary` is `{configured, ok}`, and each
+caller has `{number, name, as, workspace, first_message, briefing}`.
 
-The link needs the `phone` extra (`aiohttp`). When it is missing, the service logs an error
-and runs without the phone.
+The link needs `aiohttp`, which the `slack`, `web` and `phone` extras each install. When it
+is missing, the service logs an error and runs without the phone.

@@ -307,6 +307,7 @@ class PhoneConfig:
     broker: str = ""  # the installation's base URL at the broker, without a trailing slash
     token: str = ""
     callers: dict[str, PhoneCaller] = field(default_factory=dict)  # keyed by E.164 number
+    summary: tuple[str, ...] = ()  # a command whose output opens every briefing
 
 
 @dataclass(frozen=True)
@@ -593,7 +594,7 @@ SETTINGS_KEYS = {
     "runs": ("keep", "max_age_days"),
     "web": ("host", "port", "knowledge", "hosts"),
     "heartbeat": ("enabled", "retention_days"),
-    "phone": ("enabled", "broker", "token", "callers"),
+    "phone": ("enabled", "broker", "token", "callers", "summary"),
     "secrets": ("key_file",),
 }
 # JSON member names are arbitrary text. An ordinary one prints as itself; anything else is
@@ -1345,7 +1346,17 @@ def _parse_phone(raw: dict, bound: object, problems: list[str]) -> PhoneConfig:
             problems.append(f"{where}.as names {identity}, which has no binding")
             continue
         callers[number] = PhoneCaller(name=name.strip(), identity=identity)
-    return PhoneConfig(enabled=enabled, broker=broker, token=values["token"], callers=callers)
+    summary = raw.get("summary", [])
+    if not isinstance(summary, list) or not all(isinstance(a, str) and a for a in summary):
+        problems.append("phone.summary must be a command as a list of non-empty strings")
+        summary = []
+    return PhoneConfig(
+        enabled=enabled,
+        broker=broker,
+        token=values["token"],
+        callers=callers,
+        summary=tuple(summary),
+    )
 
 
 def _parse_secret_key(raw: dict, paths: Paths, problems: list[str]) -> Path:

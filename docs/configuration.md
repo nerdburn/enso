@@ -543,7 +543,8 @@ for its lifecycle, gate contract, and retention.
 
 `phone` is optional. `phone.enabled` defaults to `false`; when `true`, `phone.broker` (an
 `https://` base URL) and `phone.token` are required. `phone.callers` maps E.164 numbers to
-`{ "name", "as" }`, where `as` is a bound direct-message key. See [Phone](phone.md).
+`{ "name", "as" }`, where `as` is a bound direct-message key. `phone.summary` is an optional
+command, as a list of arguments, whose output opens every briefing. See [Phone](phone.md).
 
 ## Logging and runs
 

@@ -103,6 +103,46 @@ def test_an_empty_board_says_so(project_config: Config) -> None:
     )
 
 
+def summarized(raw: dict, paths: Paths, *command: str) -> Config:
+    raw = copy.deepcopy(raw)
+    raw["phone"] = {**PHONE, "summary": list(command)}
+    config, problems, _ = parse_config(raw, paths)
+    assert config is not None, problems
+    return config
+
+
+def test_a_summary_command_opens_the_briefing(raw_config_both: dict, enso_home: Paths) -> None:
+    config = summarized(raw_config_both, enso_home, "printf", "Launch is %s.\\n", "on track")
+    db.initialize(enso_home)
+    summary = briefing.run_summary(config)
+    assert summary == "Launch is on track."
+    entry = briefing.callers(config, summary)[NUMBER]
+    assert entry["briefing"].startswith("Launch is on track.\n\nTask board: Workspace default")
+    assert entry["first_message"] == (
+        "Hi Shawn. I have the latest project summary. What do you need?"
+    )
+
+
+def test_a_long_summary_is_cut_at_a_line(raw_config_both: dict, enso_home: Paths) -> None:
+    line = "x" * 99
+    config = summarized(raw_config_both, enso_home, "sh", "-c", f"yes {line} | head -100")
+    summary = briefing.run_summary(config)
+    assert summary is not None and len(summary) <= briefing.SUMMARY_LIMIT + 2
+    assert summary.endswith(f"{line}\n…")
+
+
+def test_a_failing_summary_command_is_none(raw_config_both: dict, enso_home: Paths) -> None:
+    assert briefing.run_summary(summarized(raw_config_both, enso_home, "false")) is None
+    assert briefing.run_summary(summarized(raw_config_both, enso_home, "no-such-cmd-x")) is None
+    assert briefing.run_summary(summarized(raw_config_both, enso_home)) == ""
+
+
+def test_summary_must_be_a_command_list(raw_config_both: dict, enso_home: Paths) -> None:
+    assert problems_for(raw_config_both, enso_home, summary="lore status") == [
+        "phone.summary must be a command as a list of non-empty strings"
+    ]
+
+
 # -- Tool requests ------------------------------------------------------------
 
 
@@ -135,6 +175,13 @@ async def test_an_unpaired_number_gets_no_tools(phone_runtime: Runtime) -> None:
 async def test_status_reads_the_callers_workspace(phone_runtime: Runtime) -> None:
     result = await PhoneService(phone_runtime, [FakeTransport()]).handle(request("status"))
     assert result["ok"] and "Workspace default" in result["text"]
+
+
+async def test_status_leads_with_the_summary(phone_runtime: Runtime) -> None:
+    service = PhoneService(phone_runtime, [FakeTransport()])
+    service._summary = "Launch is on track."
+    result = await service.handle(request("status"))
+    assert result["text"].startswith("Launch is on track.\n\nTask board: Workspace default")
 
 
 async def test_ticket_reports_a_missing_task(phone_runtime: Runtime) -> None:
