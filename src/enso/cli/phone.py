@@ -37,6 +37,7 @@ def status(as_json: bool = JSON_FLAG) -> None:
         "broker": phone.broker,
         "installed": importlib.util.find_spec("aiohttp") is not None,
         "summary": {"configured": bool(phone.summary), "ok": summary is not None},
+        "record": {"configured": bool(phone.record)},
         "callers": callers,
     }
     if as_json:
@@ -47,6 +48,7 @@ def status(as_json: bool = JSON_FLAG) -> None:
         typer.echo(f"Broker: {phone.broker}")
     if not result["installed"]:
         typer.echo("The phone extra is not installed.")
+    typer.echo(f"Finished calls: {'filed by phone.record' if phone.record else 'not kept'}")
     if summary is None:
         typer.echo("The summary command failed; briefings keep the last summary it produced.")
     for entry in callers:

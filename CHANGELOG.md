@@ -16,6 +16,7 @@ All notable changes to Enso are documented here, following
   request runs in `phone.workspace`, or the caller's direct-message workspace, and is
   answered on the call.
   `phone.summary` names a command whose output opens every call's briefing.
+  `phone.record` names a command that files each finished call's transcript.
   `enso phone status` shows the setup. See [Phone](docs/phone.md).
 - Agent jobs and stage jobs now see their provider-time allowance: ordinary agent prompts
   start with a `[Time — written by Enso]` line, the Task block gains a `Time:` line, and

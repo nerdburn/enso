@@ -546,7 +546,8 @@ for its lifecycle, gate contract, and retention.
 `{ "name", "as" }`, where `as` is a bound direct-message key. `phone.workspace` optionally
 names the workspace calls run in; without it each caller uses their direct message's.
 `phone.summary` is an optional command, as a list of arguments, whose output opens every
-briefing. See [Phone](phone.md).
+briefing. `phone.record` is an optional command that files each finished call's transcript.
+See [Phone](phone.md).
 
 ## Logging and runs
 

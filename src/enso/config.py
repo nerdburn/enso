@@ -309,6 +309,7 @@ class PhoneConfig:
     callers: dict[str, PhoneCaller] = field(default_factory=dict)  # keyed by E.164 number
     summary: tuple[str, ...] = ()  # a command whose output opens every briefing
     workspace: str = ""  # where calls run; empty means the caller's direct-message workspace
+    record: tuple[str, ...] = ()  # a command that files each finished call's transcript
 
 
 @dataclass(frozen=True)
@@ -595,7 +596,7 @@ SETTINGS_KEYS = {
     "runs": ("keep", "max_age_days"),
     "web": ("host", "port", "knowledge", "hosts"),
     "heartbeat": ("enabled", "retention_days"),
-    "phone": ("enabled", "broker", "token", "callers", "summary", "workspace"),
+    "phone": ("enabled", "broker", "token", "callers", "summary", "workspace", "record"),
     "secrets": ("key_file",),
 }
 # JSON member names are arbitrary text. An ordinary one prints as itself; anything else is
@@ -1295,6 +1296,14 @@ _PHONE_IDENTITY = re.compile(r"slack:dm:[UW][A-Z0-9]+|telegram:[0-9]+")
 _PHONE_BROKER = re.compile(r"https://[A-Za-z0-9.-]+(?::[0-9]+)?(?:/[A-Za-z0-9._~/-]*)?")
 
 
+def _phone_command(raw: dict, key: str, problems: list[str]) -> list[str]:
+    command = raw.get(key, [])
+    if not isinstance(command, list) or not all(isinstance(a, str) and a for a in command):
+        problems.append(f"phone.{key} must be a command as a list of non-empty strings")
+        return []
+    return command
+
+
 def _parse_phone(raw: dict, bound: object, problems: list[str]) -> PhoneConfig:
     """``bound`` is the raw ``bindings`` object: a caller must name one of its keys.
 
@@ -1351,16 +1360,15 @@ def _parse_phone(raw: dict, bound: object, problems: list[str]) -> PhoneConfig:
     if not isinstance(workspace, str):
         problems.append("phone.workspace must be a workspace name")
         workspace = ""
-    summary = raw.get("summary", [])
-    if not isinstance(summary, list) or not all(isinstance(a, str) and a for a in summary):
-        problems.append("phone.summary must be a command as a list of non-empty strings")
-        summary = []
+    summary = _phone_command(raw, "summary", problems)
+    record = _phone_command(raw, "record", problems)
     return PhoneConfig(
         enabled=enabled,
         broker=broker,
         token=values["token"],
         callers=callers,
         summary=tuple(summary),
+        record=tuple(record),
         workspace=workspace.strip(),
     )
 

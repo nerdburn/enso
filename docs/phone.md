@@ -98,6 +98,34 @@ project summary is loaded. The summary is the same for every caller on the insta
 "summary": ["sh", "-c", "lore status --context acme | awk '/^## /{exit} {print}'"]
 ```
 
+## Recording a finished call
+
+`phone.record` files each finished call's transcript outside Enso, such as in a
+project-memory tool, so later chats and other agents can find what was said. It is a
+command as a list of arguments. Without it, Enso keeps nothing of a call beyond the
+requests it ran.
+
+When a call ends, the broker sends its transcript. Enso writes a Markdown document with a
+title, the time and length, the voice provider's summary, and every turn labelled with the
+caller's name or `Assistant`. It runs the command from the Enso home with these variables,
+then deletes the file:
+
+| Variable | Value |
+| --- | --- |
+| `ENSO_CALL_FILE` | Path to the document |
+| `ENSO_CALL_TITLE` | Such as `Phone call with Shawn: Launch date (2026-12-18 15:10)` |
+| `ENSO_CALL_DATE` | The call's local date, `YYYY-MM-DD` |
+| `ENSO_CALL_FROM` | The caller's name |
+| `ENSO_CALL_ID` | The voice provider's id for the call |
+
+```json
+"record": ["sh", "-c", "lore doc add \"$ENSO_CALL_FILE\" --title \"$ENSO_CALL_TITLE\" --from \"$ENSO_CALL_FROM\" --date \"$ENSO_CALL_DATE\" --context acme"]
+```
+
+A call from an unpaired number, or one where the caller said nothing, is not filed. When
+the command fails or takes over two minutes, Enso logs a warning and the broker keeps the
+call; it is sent again the next time the link connects.
+
 ## The link
 
 Enso opens a WebSocket to `<broker>/link` with `Authorization: Bearer <token>` and
@@ -108,8 +136,13 @@ reconnects with a growing delay, up to a minute. Messages are JSON text frames:
 | Enso → broker | `{"type": "briefing", "callers": {"+1…": {"name", "briefing", "first_message"}}}` |
 | Broker → Enso | `{"type": "tool", "id", "tool", "caller", "call", "args"}` |
 | Enso → broker | `{"type": "result", "id", "result"}` |
+| Broker → Enso | `{"type": "call", "call", "caller", "started", "seconds", "title", "summary", "turns"}` |
+| Enso → broker | `{"type": "recorded", "call"}` |
 
-`caller` is the calling number in E.164 form and `call` identifies one call. The link starts
+`caller` is the calling number in E.164 form and `call` identifies one call. A `call`
+message is a finished call: `started` is Unix seconds, and each of `turns` is
+`{"role": "caller" | "agent", "text"}`. Enso answers `recorded` once the call is filed or
+has nothing to file, and the broker then drops it. The link starts
 with the service and reads `phone.enabled`, `phone.broker`, and `phone.token` then; restart
 the service after changing them. Caller changes apply to the next request.
 
@@ -121,8 +154,9 @@ enso phone status [--json]
 
 This prints the switch, each caller with their workspace, and what a call would open with
 now. It runs the summary command and reads local state: it places no call and does not
-contact the broker. `--json` returns `{ok, enabled, broker, installed, summary, callers}`,
-where `installed` reports the `phone` extra, `summary` is `{configured, ok}`, and each
+contact the broker. `--json` returns `{ok, enabled, broker, installed, summary, record, callers}`,
+where `installed` reports the `phone` extra, `summary` is `{configured, ok}`, `record` is
+`{configured}`, and each
 caller has `{number, name, as, workspace, first_message, briefing}`.
 
 The link needs `aiohttp`, which the `slack`, `web` and `phone` extras each install. When it

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -12,7 +13,7 @@ from conftest import FakeTransport, script, write_config
 
 from enso import db, tasks
 from enso.config import Config, Paths, parse_config
-from enso.phone import briefing
+from enso.phone import briefing, record
 from enso.phone.service import PHONE_NOTE, PhoneService
 from enso.runtime import Runtime
 
@@ -284,7 +285,88 @@ async def test_ask_waits_for_the_chat_connection(phone_runtime: Runtime) -> None
     }
 
 
-# -- The broker link ----------------------------------------------------------
+# -- Recording a finished call ------------------------------------------------
+
+CALL = {
+    "type": "call",
+    "call": "conv_9",
+    "caller": NUMBER,
+    "started": 1_797_000_000,
+    "seconds": 95,
+    "title": "Launch date",
+    "summary": "Agreed on Friday.",
+    "turns": [
+        {"role": "agent", "text": "Hi Shawn."},
+        {"role": "caller", "text": "Move the launch to Friday."},
+    ],
+}
+
+
+class Socket:
+    def __init__(self) -> None:
+        self.sent: list[dict] = []
+
+    async def send_json(self, payload: dict) -> None:
+        self.sent.append(payload)
+
+
+def recording(runtime: Runtime, monkeypatch: pytest.MonkeyPatch, *command: str) -> PhoneService:
+    config = runtime.config
+    live = _with_phone(config, replace(config.phone, record=tuple(command)))
+    monkeypatch.setattr(type(runtime), "config", property(lambda self: live))
+    return PhoneService(runtime, [FakeTransport()])
+
+
+def test_a_call_becomes_a_titled_transcript() -> None:
+    found = record.build("Shawn", CALL)
+    assert found is not None
+    assert found.title.startswith("Phone call with Shawn: Launch date (20")
+    assert found.date == found.title[-17:-7]
+    assert "## Summary\n\nAgreed on Friday." in found.text
+    assert "- Length: 2 min" in found.text
+    assert "**Assistant:** Hi Shawn.\n\n**Shawn:** Move the launch to Friday.\n" in found.text
+    assert record.build("Shawn", {**CALL, "turns": CALL["turns"][:1]}) is None
+
+
+async def test_a_finished_call_is_filed_then_acknowledged(
+    phone_runtime: Runtime, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    kept = tmp_path / "kept.md"
+    command = f'cp "$ENSO_CALL_FILE" {kept} && echo "$ENSO_CALL_TITLE|$ENSO_CALL_FROM" >> {kept}'
+    service = recording(phone_runtime, monkeypatch, "sh", "-c", command)
+    socket = Socket()
+    await service._record(socket, CALL)
+    assert socket.sent == [{"type": "recorded", "call": "conv_9"}]
+    text = kept.read_text()
+    assert text.startswith("# Phone call with Shawn: Launch date")
+    assert text.rstrip().endswith("|Shawn")
+
+
+async def test_a_call_that_could_not_be_filed_stays_with_the_broker(
+    phone_runtime: Runtime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    socket = Socket()
+    await recording(phone_runtime, monkeypatch, "false")._record(socket, CALL)
+    assert socket.sent == []
+
+
+async def test_calls_with_nothing_to_file_are_released(
+    phone_runtime: Runtime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    socket = Socket()
+    await recording(phone_runtime, monkeypatch)._record(socket, CALL)
+    stranger = {**CALL, "call": "conv_10", "caller": "+16045559999"}
+    await recording(phone_runtime, monkeypatch, "false")._record(socket, stranger)
+    assert [sent["call"] for sent in socket.sent] == ["conv_9", "conv_10"]
+
+
+def test_record_must_be_a_command_list(raw_config_both: dict, enso_home: Paths) -> None:
+    assert problems_for(raw_config_both, enso_home, record="lore doc add") == [
+        "phone.record must be a command as a list of non-empty strings"
+    ]
+
+
+# -- The broker link ---------------------------------------------------------
 
 
 async def test_link_authenticates_pushes_briefings_and_answers_tools(
@@ -339,6 +421,4 @@ async def test_link_authenticates_pushes_briefings_and_answers_tools(
 
 
 def _with_phone(config: Config, phone: object) -> Config:
-    from dataclasses import replace
-
     return replace(config, phone=phone)  # type: ignore[arg-type]

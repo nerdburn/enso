@@ -27,7 +27,7 @@ from ..config import Config, PhoneCaller
 from ..outbound import OutboundMessage
 from ..tasks import TaskError
 from ..transports import Reply, Transport, Turn
-from . import briefing
+from . import briefing, record
 
 if TYPE_CHECKING:
     from ..runtime import Runtime
@@ -148,6 +148,7 @@ class PhoneService:
         self._asks: OrderedDict[str, Ask] = OrderedDict()
         self._summary = ""  # the last output of phone.summary, kept through failures
         self._unheard: set[asyncio.Task[None]] = set()
+        self._recording: set[str] = set()  # calls whose record command is running
 
     # -- Tools ----------------------------------------------------------------
 
@@ -317,9 +318,14 @@ class PhoneService:
                     request = json.loads(message.data)
                 except ValueError:
                     continue
-                if not isinstance(request, dict) or request.get("type") != "tool":
+                if not isinstance(request, dict):
                     continue
-                task = asyncio.create_task(self._answer(socket, request), name="phone:tool")
+                if request.get("type") == "tool":
+                    task = asyncio.create_task(self._answer(socket, request), name="phone:tool")
+                elif request.get("type") == "call":
+                    task = asyncio.create_task(self._record(socket, request), name="phone:record")
+                else:
+                    continue
                 pending.add(task)
                 task.add_done_callback(pending.discard)
         finally:
@@ -336,6 +342,34 @@ class PhoneService:
             log.exception("phone tool %s failed", request.get("tool"))
             result = {"ok": False, "error": "Something went wrong handling that."}
         await socket.send_json({"type": "result", "id": request.get("id"), "result": result})
+
+    async def _record(self, socket: Any, call: dict[str, Any]) -> None:
+        """File a finished call, then tell the broker to stop holding it.
+
+        A call with nothing to file is acknowledged too. One whose command failed is not,
+        so the broker sends it again when the link next connects.
+        """
+        call_id = str(call.get("call") or "")
+        if not call_id or call_id in self._recording:
+            return
+        config = self.runtime.config
+        caller = config.phone.callers.get(str(call.get("caller") or ""))
+        found = record.build(caller.name, call) if caller and config.phone.record else None
+        if found is not None:
+            self._recording.add(call_id)
+            try:
+                filed = await asyncio.to_thread(record.run, config, found)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("could not record phone call %s", call_id)
+                filed = False
+            finally:
+                self._recording.discard(call_id)
+            if not filed:
+                return
+            log.info("recorded phone call %s: %s", call_id, found.title)
+        await socket.send_json({"type": "recorded", "call": call_id})
 
     async def _push_briefings(self, socket: Any) -> None:
         """Send the callers' briefings on connect and again whenever they change."""
