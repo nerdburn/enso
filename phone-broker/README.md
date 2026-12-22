@@ -1,11 +1,14 @@
 # Enso phone broker
 
-The public address a voice provider calls for an Enso agent's phone line. Fleet VMs are
-private, so each installation dials out to this broker and the broker relays. One
-deployment serves every agent. Enso's `docs/phone.md` owns the protocol and the tools.
+The public address a voice provider calls for an Enso agent's phone line. An installation
+needs no public address: it dials out to this broker and the broker relays. One deployment
+serves every agent. [Phone](../docs/phone.md) owns the protocol and the tools.
+
+This is a Cloudflare Worker with its own Node toolchain. It is not part of the Enso Python
+package or its release artifacts; deploy it separately.
 
 ```
-caller → Twilio number → ElevenLabs agent ──webhooks──▶ broker ◀──WebSocket── Enso on the VM
+caller → Twilio number → ElevenLabs agent ──webhooks──▶ broker ◀──WebSocket── Enso
 ```
 
 | Route                                                | Caller                         | Auth                                  |
@@ -24,7 +27,7 @@ installation is offline is delivered when it links again. A
 tool waits up to 20 seconds for Enso; with no installation linked it answers that the
 assistant is offline.
 
-`start` answers from the stored briefing, so a call opens without waiting on the VM. An
+`start` answers from the stored briefing, so a call opens without waiting on Enso. An
 unlisted number gets `caller_known: "no"` and a goodbye line; Enso also refuses its tools.
 
 ## Develop
@@ -43,7 +46,7 @@ Needs `cf` 1.1 or newer; the scripts use the project's own copy.
 1. Put a long random `ADMIN_TOKEN` in a secrets file and run `npx cf deploy --secrets-file <file>`.
 2. Note the Worker's URL, or attach a custom domain. Below it is `$BROKER`.
 
-## Add an agent (by script, until bootstrap does it)
+## Add an agent
 
 1. **Keys, ElevenLabs agent and tools.** With the broker URL, its admin token and an
    ElevenLabs API key in the environment:
@@ -80,7 +83,7 @@ Needs `cf` 1.1 or newer; the scripts use the project's own copy.
      "record": ["sh", "-c", "lore doc add \"$ENSO_CALL_FILE\" --title \"$ENSO_CALL_TITLE\" --from \"$ENSO_CALL_FROM\" --date \"$ENSO_CALL_DATE\" --context <context>"]
    }
    ```
-   `summary` is optional: its output opens every call's briefing, so a fleet agent answers
+   `summary` is optional: its output opens every call's briefing, so here the agent answers
    with Lore's latest status summary already loaded. `record` is optional too: it files
    each finished call's transcript in Lore, where it is folded like any other document.
    `enso phone status` shows each caller
@@ -93,5 +96,5 @@ number and the ElevenLabs agent are untouched.
 
 - A spoken PIN. Caller ID can be forged; pair only numbers you would trust with that
   person's chat access.
-- `PHONE=on|off` in an agent's conf, with number purchase and ElevenLabs setup from `bootstrap.sh`.
+- Buying the number from the script.
 - Outbound calls.

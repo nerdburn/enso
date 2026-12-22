@@ -25,6 +25,7 @@ Product behaviour belongs in its owning page under `docs/`, starting with
 | `docs/` | Product and development contracts; one owning page per fact |
 | `assets/` | Repository-only screenshots and examples |
 | `scripts/`, `.dev/prepare` | Maintainer tools and fast, idempotent isolated-checkout setup |
+| `phone-broker/` | The [phone](phone.md) broker, a Cloudflare Worker with its own Node toolchain and checks; not in the Python package or release artifacts |
 
 Python module paths are under `src/enso/`; the other directories are repository-relative.
 Add transports once in the registry;
@@ -52,7 +53,8 @@ uv run ruff check . && uv run ruff format --check . && uv run mypy && uv run pyt
 These are local, manual checks; no GitHub Actions workflow or Git hook runs them for you.
 `uv run ruff format .` fixes formatting. When `pyproject.toml` dependencies change, run
 `uv lock`, review `uv.lock`, then run the checks. Run relevant targeted tests while working,
-then the complete suite before finishing the change.
+then the complete suite before finishing the change. A change under `phone-broker/` also
+runs `npm ci && npm test && npm run check` there.
 
 The supported user installation is the [managed release installer](install.md#install).
 Development uses the checkout's editable `.venv`, prepared by `uv sync`, and `uv run enso`.

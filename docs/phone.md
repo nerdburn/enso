@@ -6,7 +6,9 @@ and off unless `phone.enabled` is `true`.
 
 Enso does not carry audio, buy numbers, or talk to the voice provider. It dials out to the
 broker, as it does for Slack, so the installation needs no public address. The broker and
-the voice agent are set up outside Enso.
+the voice agent are set up outside Enso: [`phone-broker/`](../phone-broker/README.md) in
+this repository is a broker for Cloudflare Workers, with scripts that create an ElevenLabs
+voice agent and attach a Twilio number.
 
 ## How a call reaches Enso
 

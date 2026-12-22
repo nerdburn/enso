@@ -92,7 +92,11 @@ def tool_config(agent_url: str, secret_id: str, name: str) -> dict:
             "url": f"{agent_url}/tool/{name}",
             "method": "POST",
             "request_headers": {"x-phone-secret": {"secret_id": secret_id}},
-            "request_body_schema": {"type": "object", "required": required, "properties": properties},
+            "request_body_schema": {
+                "type": "object",
+                "required": required,
+                "properties": properties,
+            },
         },
     }
 
@@ -182,10 +186,18 @@ def main() -> None:
         {"link": link, "webhook": webhook},
     )
     secret_id = call(
-        "POST", f"{ELEVEN}/secrets", eleven, {"type": "new", "name": f"enso_phone_{agent}", "value": webhook}
+        "POST",
+        f"{ELEVEN}/secrets",
+        eleven,
+        {"type": "new", "name": f"enso_phone_{agent}", "value": webhook},
     )["secret_id"]
     tool_ids = {
-        name: call("POST", f"{ELEVEN}/tools", eleven, {"tool_config": tool_config(agent_url, secret_id, name)})["id"]
+        name: call(
+            "POST",
+            f"{ELEVEN}/tools",
+            eleven,
+            {"tool_config": tool_config(agent_url, secret_id, name)},
+        )["id"]
         for name in TOOLS
     }
     created = call(
