@@ -1,5 +1,7 @@
 # Install
 
+To create or enroll several installations from one laptop, see [Fleet management](fleet.md).
+
 ## Requirements
 
 - The release installer supplies **Python 3.14** and keeps its own copy of

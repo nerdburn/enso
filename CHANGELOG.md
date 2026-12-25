@@ -10,6 +10,9 @@ All notable changes to Enso are documented here, following
 - The repository now holds a phone broker for Cloudflare Workers in `phone-broker/`, with
   scripts that create an ElevenLabs voice agent and attach a Twilio number. It deploys
   separately from Enso. See [Phone](docs/phone.md).
+- Manage an optional local inventory of agents with `enso fleet`. Bootstrap a new agent on
+  an SSH host or exe.dev VM, see current setup progress, reapply a preset, and inspect
+  chat and preset readiness separately.
 
 ## [0.7.0] - 2026-12-18
 

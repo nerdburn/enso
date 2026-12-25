@@ -50,6 +50,7 @@ from .common import (
     run,
 )
 from .connect import connect_app
+from .fleet import fleet_app
 from .heartbeat import heartbeat_app
 from .jobs import job_app, runs_app
 from .knowledge import knowledge_app
@@ -76,6 +77,7 @@ service_app = typer.Typer(
 )
 app.command("setup")(setup_wizard)
 app.add_typer(client_app, name="client")
+app.add_typer(fleet_app, name="fleet")
 app.add_typer(config_app, name="config")
 app.add_typer(secret_app, name="secret")
 app.add_typer(workflow_app, name="workflow")
@@ -112,7 +114,7 @@ def _root(
     version: bool = typer.Option(False, "--version", callback=_version, is_eager=True),
 ) -> None:
     """Enso — bridge your chat app to agent CLIs on this machine."""
-    if ctx.invoked_subcommand == "client":
+    if ctx.invoked_subcommand in {"client", "fleet"}:
         return
     paths = Paths.from_env()
     independent = ctx.invoked_subcommand in {"update", "serve", "logs", "web"}
