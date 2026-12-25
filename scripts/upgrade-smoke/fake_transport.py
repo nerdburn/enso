@@ -112,6 +112,9 @@ class SlackTransport(Transport):
         finally:
             socket_path.unlink(missing_ok=True)
 
+    async def direct(self, user_id, user_name=""):
+        return f"D{user_id}", SmokeReply()
+
     async def send(self, target, text, *, thread=None):
         with (self.paths.home / "smoke-messages.jsonl").open("a") as output:
             output.write(json.dumps({"target": target, "text": text}) + "\n")

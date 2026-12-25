@@ -11,7 +11,7 @@ Install Enso with uv: install.sh [options]
   --bin-dir DIR         Stable command directory (default: ~/.local/bin)
   --token-file FILE     Private feed bearer token file
   --feed URL            Update feed (default: official GitHub releases)
-  --extras LIST         Comma-separated slack,telegram,web (default: all three)
+  --extras LIST         Comma-separated phone,slack,telegram,web (default: slack,telegram,web)
   --viewer-service NAME System viewer unit to restart alongside Enso
   --adopt               Adopt an existing stopped unmanaged installation
   --help                Show this help without installing anything

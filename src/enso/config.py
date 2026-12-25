@@ -292,6 +292,27 @@ class WebConfig:
 
 
 @dataclass(frozen=True)
+class PhoneCaller:
+    """One phone number allowed to call, and the chat identity its requests act as."""
+
+    name: str
+    identity: str  # a direct-message binding key: ``slack:dm:U…`` or ``telegram:<user id>``
+
+
+@dataclass(frozen=True)
+class PhoneConfig:
+    """Optional voice calls through a phone broker; see docs/phone.md."""
+
+    enabled: bool = False
+    broker: str = ""  # the installation's base URL at the broker, without a trailing slash
+    token: str = ""
+    callers: dict[str, PhoneCaller] = field(default_factory=dict)  # keyed by E.164 number
+    summary: tuple[str, ...] = ()  # a command whose output opens every briefing
+    workspace: str = ""  # where calls run; empty means the caller's direct-message workspace
+    record: tuple[str, ...] = ()  # a command that files each finished call's transcript
+
+
+@dataclass(frozen=True)
 class Check:
     """An engine-executed acceptance command and its trusted inputs."""
 
@@ -422,6 +443,7 @@ class Config:
     secret_key: Path
     projects: dict[str, ProjectConfig] = field(default_factory=dict)
     heartbeat: HeartbeatConfig = field(default_factory=HeartbeatConfig)
+    phone: PhoneConfig = field(default_factory=PhoneConfig)
     source_hash: str | None = None
 
     def provider_args(self, workspace: str, provider: str) -> tuple[str, ...]:
@@ -543,6 +565,7 @@ ROOT_KEYS = (
     "runs",
     "web",
     "heartbeat",
+    "phone",
     "secrets",
 )
 PROJECT_KEYS = (
@@ -573,6 +596,7 @@ SETTINGS_KEYS = {
     "runs": ("keep", "max_age_days"),
     "web": ("host", "port", "knowledge", "hosts"),
     "heartbeat": ("enabled", "retention_days"),
+    "phone": ("enabled", "broker", "token", "callers", "summary", "workspace", "record"),
     "secrets": ("key_file",),
 }
 # JSON member names are arbitrary text. An ordinary one prints as itself; anything else is
@@ -1266,6 +1290,89 @@ def _parse_heartbeat(raw: dict, problems: list[str]) -> HeartbeatConfig:
     return HeartbeatConfig(enabled=enabled, retention_days=retention)
 
 
+_PHONE_NUMBER = re.compile(r"\+[1-9][0-9]{6,14}")  # E.164, as the phone network reports a caller
+# A caller acts as one person, so only direct-message bindings qualify, never a channel.
+_PHONE_IDENTITY = re.compile(r"slack:dm:[UW][A-Z0-9]+|telegram:[0-9]+")
+_PHONE_BROKER = re.compile(r"https://[A-Za-z0-9.-]+(?::[0-9]+)?(?:/[A-Za-z0-9._~/-]*)?")
+
+
+def _phone_command(raw: dict, key: str, problems: list[str]) -> list[str]:
+    command = raw.get(key, [])
+    if not isinstance(command, list) or not all(isinstance(a, str) and a for a in command):
+        problems.append(f"phone.{key} must be a command as a list of non-empty strings")
+        return []
+    return command
+
+
+def _parse_phone(raw: dict, bound: object, problems: list[str]) -> PhoneConfig:
+    """``bound`` is the raw ``bindings`` object: a caller must name one of its keys.
+
+    The runtime rechecks the binding on every request, so an entry whose workspace is
+    unavailable still parses here and is refused when it is used.
+    """
+    bindings = bound if isinstance(bound, dict) else {}
+    enabled = raw.get("enabled", False)
+    if not isinstance(enabled, bool):
+        problems.append("phone.enabled must be true or false")
+        enabled = False
+    values: dict[str, str] = {}
+    for key in ("broker", "token"):
+        value = raw.get(key, "")
+        if not isinstance(value, str):
+            problems.append(f"phone.{key} must be a string")
+            value = ""
+        values[key] = value.strip()
+    broker = values["broker"].rstrip("/")
+    if broker and not _PHONE_BROKER.fullmatch(broker):
+        problems.append("phone.broker must be an https:// URL without a query or fragment")
+    if enabled:
+        problems.extend(
+            f"phone.{key} is required when phone.enabled is true"
+            for key in values
+            if not values[key]
+        )
+    callers_raw = raw.get("callers", {})
+    if not isinstance(callers_raw, dict):
+        problems.append("phone.callers must be an object keyed by phone number")
+        callers_raw = {}
+    callers: dict[str, PhoneCaller] = {}
+    for number, entry in callers_raw.items():
+        where = f"phone.callers.{_key_text(number)}"
+        if not _PHONE_NUMBER.fullmatch(number):
+            problems.append(f"{where} must be a phone number such as +16045550123")
+            continue
+        if not isinstance(entry, dict):
+            problems.append(f"{where} must be an object")
+            continue
+        _unknown_keys(entry, ("name", "as"), where, problems)
+        name, identity = entry.get("name"), entry.get("as")
+        if not isinstance(name, str) or not name.strip():
+            problems.append(f"{where}.name is required")
+            continue
+        if not isinstance(identity, str) or not _PHONE_IDENTITY.fullmatch(identity):
+            problems.append(f"{where}.as must be slack:dm:U… or telegram:<user id>")
+            continue
+        if identity not in bindings:
+            problems.append(f"{where}.as names {identity}, which has no binding")
+            continue
+        callers[number] = PhoneCaller(name=name.strip(), identity=identity)
+    workspace = raw.get("workspace", "")
+    if not isinstance(workspace, str):
+        problems.append("phone.workspace must be a workspace name")
+        workspace = ""
+    summary = _phone_command(raw, "summary", problems)
+    record = _phone_command(raw, "record", problems)
+    return PhoneConfig(
+        enabled=enabled,
+        broker=broker,
+        token=values["token"],
+        callers=callers,
+        summary=tuple(summary),
+        record=tuple(record),
+        workspace=workspace.strip(),
+    )
+
+
 def _parse_secret_key(raw: dict, paths: Paths, problems: list[str]) -> Path:
     default = Path.home() / ".config/enso/master.key"
     value = raw.get("key_file", str(default))
@@ -1377,6 +1484,7 @@ def parse_config(
     )
     web = _parse_web(web_raw, problems)
     heartbeat = _parse_heartbeat(settings["heartbeat"], problems)
+    phone = _parse_phone(settings["phone"], raw.get("bindings"), problems)
     secret_key = _parse_secret_key(settings["secrets"], paths, problems)
 
     if problems or defaults is None:
@@ -1396,6 +1504,7 @@ def parse_config(
         web=web,
         projects=projects,
         heartbeat=heartbeat,
+        phone=phone,
         secret_key=secret_key,
     )
     return config, problems, warnings

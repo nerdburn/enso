@@ -100,8 +100,7 @@ def _validate_install(receipt: dict[str, Any]) -> None:
             is not None
             and isinstance(receipt["extras"], list)
             and all(
-                isinstance(extra, str) and extra in {"slack", "telegram", "web"}
-                for extra in receipt["extras"]
+                isinstance(extra, str) and extra in releases.EXTRAS for extra in receipt["extras"]
             )
             and isinstance(receipt["feed"], str)
             and bool(receipt["feed"])
@@ -362,8 +361,8 @@ def install(
         release = releases.load_release(source or releases.DEFAULT_FEED, token_file=token_file)
         _version_key(release.version)
         release_feed = releases.normalize_source(feed or releases.DEFAULT_FEED)
-        if not set(extras) <= {"slack", "telegram", "web"}:
-            raise UpdateError("extras must be slack, telegram or web")
+        if not set(extras) <= releases.EXTRAS:
+            raise UpdateError("extras must be phone, slack, telegram or web")
         # Test the external launcher location before doing a network installation.
         target_launcher = bin_dir.expanduser().resolve() / "enso"
         if (target_launcher.exists() or target_launcher.is_symlink()) and not adopt:

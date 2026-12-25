@@ -214,6 +214,7 @@ which accepts strict JSON.
   "logging": { "level": "INFO", "max_bytes": 10485760, "backups": 5 },
   "runs":    { "keep": 500, "max_age_days": 30 },
   "heartbeat": { "enabled": true, "retention_days": 30 },
+  "phone":   { "enabled": false },         // optional; see Phone below
   "web":     { "host": "127.0.0.1", "port": 8787, "hosts": [],
                  "knowledge": { "recent_limit": 5, "page_size": 50 } }
 }
@@ -537,6 +538,16 @@ refused; [Access](web.md#access) explains why. A missing or invalid config serve
 saved records. `heartbeat.retention_days` is a positive integer, defaulting to `30`, for
 closed beats. Each beat keeps its own timing and saved agent. See [Heartbeat](heartbeat.md)
 for its lifecycle, gate contract, and retention.
+
+## Phone
+
+`phone` is optional. `phone.enabled` defaults to `false`; when `true`, `phone.broker` (an
+`https://` base URL) and `phone.token` are required. `phone.callers` maps E.164 numbers to
+`{ "name", "as" }`, where `as` is a bound direct-message key. `phone.workspace` optionally
+names the workspace calls run in; without it each caller uses their direct message's.
+`phone.summary` is an optional command, as a list of arguments, whose output opens every
+briefing. `phone.record` is an optional command that files each finished call's transcript.
+See [Phone](phone.md).
 
 ## Logging and runs
 

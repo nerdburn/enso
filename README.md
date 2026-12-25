@@ -97,6 +97,7 @@ The pages here own technical behavior, configuration contracts, and development 
   scheduled work, follow-ups, and project boards.
 - [Customization and skills](docs/customizing.md) and [browser setup](docs/browser.md) —
   instructions, the official skill catalog, and Playwright sessions and profiles.
+- [Phone](docs/phone.md) — optional voice calls through a phone broker.
 - [Fleet management](docs/fleet.md) — create and enroll agents, inspect chat and preset readiness, and reapply setup from an operator laptop.
 - [Web viewer](docs/web.md) and [CLI reference](docs/cli.md) — seeing and operating Enso.
 

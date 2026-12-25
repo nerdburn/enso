@@ -275,6 +275,11 @@ class TelegramTransport(Transport):
             finally:
                 self._bot = None
 
+    async def direct(self, user_id: str, user_name: str = "") -> tuple[str, Reply]:
+        # A Telegram private chat has the same id as its user.
+        reply = TelegramReply(self.bot, int(user_id), user_id=user_id, user_name=user_name)
+        return user_id, reply
+
     async def send(self, target: str, text: str, *, thread: str | None = None) -> str:
         return str(await send_html(self.bot, _chat(target), text))
 

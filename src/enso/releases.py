@@ -42,7 +42,7 @@ VERSION_PATTERN = (
 _HASH = re.compile(r"[0-9a-f]{64}\Z")
 _VERSION = re.compile(VERSION_PATTERN + r"\Z")
 _PYTHON = re.compile(r">=3\.(?:14|15|16|17|18|19)(?:\.[0-9]+)?(?:,<4(?:\.0)?)?\Z")
-_EXTRAS = frozenset({"slack", "telegram", "web"})
+EXTRAS = frozenset({"phone", "slack", "telegram", "web"})
 
 
 class ReleaseError(Exception):
@@ -589,8 +589,8 @@ def prepare_release(
     The caller owns locking. A verified completed install can be reused, never overwritten.
     A venv cannot be renamed after creation because installed console scripts use absolute paths.
     """
-    if set(extras) - _EXTRAS or len(set(extras)) != len(extras):
-        raise ReleaseError("Release extras must be unique names from slack, telegram, web.")
+    if set(extras) - EXTRAS or len(set(extras)) != len(extras):
+        raise ReleaseError("Release extras must be unique names from phone, slack, telegram, web.")
     release_dir = release_dir.absolute()
     if _reuse_prepared(release, release_dir, extras):
         return release_dir

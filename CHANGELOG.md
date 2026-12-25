@@ -7,13 +7,28 @@ All notable changes to Enso are documented here, following
 
 ### Added
 
+- The repository now holds a phone broker for Cloudflare Workers in `phone-broker/`, with
+  scripts that create an ElevenLabs voice agent and attach a Twilio number. It deploys
+  separately from Enso. See [Phone](docs/phone.md).
 - Manage an optional local inventory of agents with `enso fleet`. Bootstrap a new agent on
   an SSH host or exe.dev VM, see current setup progress, reapply a preset, and inspect
   chat and preset readiness separately.
+
+## [0.7.0] - 2026-12-18
+
+### Added
+
 - Inspect Lore tickets and remote workflow tasks from a mapped checkout with
   `enso client status` and `enso client ticket KEY`. Use `enso client take KEY` and
   `enso client return KEY` to work locally on a reserved VM task. Shared checkouts group
   results by Lore project, and related repositories can read the board.
+- Optional voice calls: with `phone.enabled`, Enso links to a phone broker and answers a
+  voice agent's `status`, `ticket`, `ask`, and `result` tools for paired callers. A spoken
+  request runs in `phone.workspace`, or the caller's direct-message workspace, and is
+  answered on the call.
+  `phone.summary` names a command whose output opens every call's briefing.
+  `phone.record` names a command that files each finished call's transcript.
+  `enso phone status` shows the setup. See [Phone](docs/phone.md).
 - Agent jobs and stage jobs now see their provider-time allowance: ordinary agent prompts
   start with a `[Time — written by Enso]` line, the Task block gains a `Time:` line, and
   follow-up and repair turns state the time remaining.
@@ -25,6 +40,11 @@ All notable changes to Enso are documented here, following
   writing agent prompts: goals and completion criteria, `effort` instead of emphatic
   wording, and checks instead of "double-check" instructions. This guidance reaches
   existing homes through normal bundle updates; existing preset job prompts are unchanged.
+
+### Fixed
+
+- The protected-file check on a task's changes reads the whole changed-file list. A long
+  diff, such as a base merge into a build branch, no longer makes the check fail.
 
 ## [0.6.1] - 2026-11-27
 
