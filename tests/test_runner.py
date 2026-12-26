@@ -38,6 +38,7 @@ from enso.jobs.runner import (
     acquire_group_lock,
     acquire_lock,
     decide,
+    own_lock,
 )
 from enso.runtime import ORIGIN_HEADER, Runtime
 
@@ -943,6 +944,27 @@ def test_recover_closes_orphaned_rows_only(
     held.close()
     assert runner.recover() == 1
     assert runner.recover() == 0
+
+
+def test_recover_tells_a_parallel_jobs_live_run_from_its_orphan(
+    runner: JobRunner, enso_home: Paths, fake_config: Config
+) -> None:
+    nightly = job(enso_home, fake_config)
+    orphan = runs.start(enso_home, nightly, "ready", effort="high")
+    live = runs.start(enso_home, nightly, "manual", effort="high")
+    first = acquire_lock(enso_home, nightly.ref, 2)  # held by a run that named itself
+    second = acquire_lock(enso_home, nightly.ref, 2)  # the second instance, another process
+    assert first is not None and second is not None
+    assert acquire_lock(enso_home, nightly.ref, 2) is None  # both instances are taken
+    own_lock(first, "an-earlier-run")
+    own_lock(second, live)
+
+    assert runner.recover() == 1
+    statuses = [runs.get(enso_home, run_id).status for run_id in (orphan, live)]  # type: ignore[union-attr]
+    assert statuses == ["error", "running"]
+    second.close()
+    assert runner.recover() == 1
+    first.close()
 
 
 NOW = datetime.fromisoformat("2026-09-01T09:00:30+00:00")

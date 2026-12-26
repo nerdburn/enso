@@ -21,7 +21,7 @@ from .config import (
     parse_project,
     resolve_workspace,
 )
-from .jobs.runner import acquire_lock
+from .jobs.runner import acquire_all_locks
 from .providers import PROVIDER_CLASSES
 
 
@@ -389,10 +389,11 @@ def initialize(
             worktree_root=worktree_root,
         )
         for job in sorted(old_jobs, key=lambda job: job.ref):
-            lock = acquire_lock(paths, job.ref)
-            if lock is None:
+            locks_held = acquire_all_locks(paths, job.ref)
+            if locks_held is None:
                 raise ValueError(f"stop running project job {job.ref} before migration")
-            held.callback(lock.close)
+            for lock in locks_held:
+                held.callback(lock.close)
         for task in _idle(paths, key):
             held.enter_context(worktrees.execution_context(paths, task.ref))
         try:

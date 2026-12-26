@@ -16,12 +16,13 @@ See ``docs/tasks.md``.
 from __future__ import annotations
 
 import getpass
+import itertools
 import json
 import os
 import re
 import sqlite3
 import unicodedata
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -1157,14 +1158,19 @@ def _runnable(con: sqlite3.Connection, project: ProjectConfig | None, task: Task
     return True
 
 
-def _readiest(con: sqlite3.Connection, project: ProjectConfig, stage: str) -> sqlite3.Row | None:
+def _waiting(con: sqlite3.Connection, project: ProjectConfig, stage: str) -> Iterator[sqlite3.Row]:
+    """Unclaimed runnable tasks of a stage, readiest first."""
     rows = con.execute(
         "SELECT * FROM _enso_tasks WHERE project=? AND workspace=? AND stage=? "
         "AND claim_run_id IS NULL AND workflow_version=2 "
         "ORDER BY priority DESC, created_at, number",
         (project.key, project.workspace, stage),
-    )
-    return next((row for row in rows if _runnable(con, project, _task(row))), None)
+    ).fetchall()
+    return (row for row in rows if _runnable(con, project, _task(row)))
+
+
+def _readiest(con: sqlite3.Connection, project: ProjectConfig, stage: str) -> sqlite3.Row | None:
+    return next(_waiting(con, project, stage), None)
 
 
 def take(
@@ -1227,13 +1233,18 @@ def orphaned_job_claims(paths: Paths) -> list[Task]:
 
 def ready(paths: Paths, config: Config, project: str, stage: str) -> bool:
     """Whether ``take`` would find something; the scheduler asks this every tick."""
+    return ready_count(paths, config, project, stage, limit=1) > 0
+
+
+def ready_count(paths: Paths, config: Config, project: str, stage: str, *, limit: int) -> int:
+    """How many tasks ``take`` could hand out now, counted up to ``limit``."""
     owner = _project(config, project.strip().upper())
     if not owner.active:
-        return False
+        return 0
     if stage not in owner.agent_stages:
         raise TaskError(f"{stage} is not an agent stage of {owner.key}")
     with db.reader(paths) as con:
-        return _readiest(con, owner, stage) is not None
+        return len(list(itertools.islice(_waiting(con, owner, stage), max(0, limit))))
 
 
 def release(

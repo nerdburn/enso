@@ -42,6 +42,7 @@ _OPERATOR_FIELDS = {
     "catch_up",
     "misfire_grace_seconds",
     "timeout",
+    "parallel",
     "notify",
     "secrets",
     "concurrency",

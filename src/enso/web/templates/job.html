@@ -99,6 +99,7 @@
       {% endif %}
       <dt>Enabled</dt><dd>{{ 'yes' if job.enabled else 'no' }}</dd>
       <dt>Timeout</dt><dd>{{ job.timeout }}s</dd>
+      {% if job.parallel > 1 %}<dt>Parallel</dt><dd>up to {{ job.parallel }} tasks at once</dd>{% endif %}
       <dt>Secrets</dt><dd>{% if job.secrets %}{% for name in job.secrets %}<code>{{ name }}</code>{% if not loop.last %}, {% endif %}{% endfor %}{% else %}<span class="muted">none</span>{% endif %}</dd>
       <dt>Gate</dt><dd>{% if job.gate %}<code>{{ job.gate.command }}</code> ({{ job.gate.timeout }}s timeout){% else %}<span class="muted">none</span>{% endif %}</dd>
       {% if job.agent %}<dt>Follow-up limit</dt><dd>{{ job.agent.max_followups }}</dd>{% endif %}

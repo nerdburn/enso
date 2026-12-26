@@ -35,6 +35,7 @@ FIELDS: dict[str, str] = {
     "gate": "hook",
     "postrun": "hook",
     "timeout": INTEGER,
+    "parallel": INTEGER,
     "notify": TEXT,
     "catch_up": FLAG,
     "misfire_grace_seconds": INTEGER,
@@ -96,6 +97,7 @@ class Job:
     gate: JobHook | None = None
     postrun: JobHook | None = None
     timeout: int = DEFAULT_TIMEOUT
+    parallel: int = 1  # tasks one stage job may run at once
     notify: str | None = None
     catch_up: bool = False
     misfire_grace_seconds: int = DEFAULT_MISFIRE_GRACE
@@ -274,6 +276,12 @@ def _schema_problems(fields: Mapping[str, object], body: str, config: Config | N
         problems.append("give exactly one of agent or command")
     if "agent" in fields and not body:
         problems.append("the prompt body is empty")
+    parallel = fields.get("parallel")
+    if isinstance(parallel, int) and not isinstance(parallel, bool) and parallel > 1:
+        if "stage" not in fields:
+            problems.append("parallel is only allowed on a stage job")
+        if "concurrency" in fields:
+            problems.append("parallel cannot be combined with concurrency")
     concurrency = fields.get("concurrency")
     if isinstance(concurrency, dict):
         policy = _usable(concurrency, "on_busy")
