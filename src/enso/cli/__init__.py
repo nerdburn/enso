@@ -10,6 +10,7 @@ import os
 import signal
 import sys
 import time
+from datetime import date
 from typing import Any
 
 import typer
@@ -24,6 +25,7 @@ from .. import (
     models,
     scheduling,
     service,
+    usage,
     workspaces,
 )
 from .. import log as logsetup
@@ -635,6 +637,59 @@ def models_command(
         for model in found
     )
     typer.echo(columns(rows))
+
+
+@app.command("usage")
+def usage_command(
+    by: str = typer.Option(
+        "workspace", "--by", help=f"Group by one of: {', '.join(usage.GROUPS)}."
+    ),
+    since: str | None = typer.Option(
+        None, "--since", help="First UTC day to count, as YYYY-MM-DD."
+    ),
+    until: str | None = typer.Option(None, "--until", help="Last UTC day to count."),
+    workspace: str | None = typer.Option(None, "--workspace", help="Count one workspace only."),
+    as_json: bool = JSON_FLAG,
+) -> None:
+    """Total what agent turns consumed: tokens, and their cost at the provider's list prices."""
+    if by not in usage.GROUPS:
+        fail([f"--by must be one of: {', '.join(usage.GROUPS)}"], as_json=as_json)
+    try:
+        first = date.fromisoformat(since) if since else None
+        last = date.fromisoformat(until) if until else None
+    except ValueError:
+        fail(["--since and --until take a date as YYYY-MM-DD"], as_json=as_json)
+    try:
+        found = usage.totals(Paths.from_env(), by=by, since=first, until=last, workspace=workspace)
+    except db.MissingDatabaseError:
+        found = []
+    except db.UnreadableDatabaseError as exc:
+        fail([str(exc)], as_json=as_json)
+    if as_json:
+        echo_json(
+            {"by": by, "since": since, "until": until, "totals": [t.as_dict() for t in found]}
+        )
+        return
+    if not found:
+        typer.echo("no usage recorded for this period")
+        return
+    rows = [[by.upper(), "TURNS", "INPUT", "OUTPUT", "CACHE READ", "CACHE WRITE", "COST $"]]
+    rows.extend(
+        [
+            total.name or "-",
+            str(total.turns),
+            f"{total.input_tokens:,}",
+            f"{total.output_tokens:,}",
+            f"{total.cache_read_tokens:,}",
+            f"{total.cache_write_tokens:,}",
+            f"{total.cost_usd:,.2f}" + ("*" if total.unpriced else ""),
+        ]
+        for total in found
+    )
+    typer.echo(columns(rows))
+    typer.echo("Cost is the provider's estimate at list prices, not a subscription invoice.")
+    if any(total.unpriced for total in found):
+        typer.echo("* some turns came without a price; their cost is not included.")
 
 
 # -- service --------------------------------------------------------------------

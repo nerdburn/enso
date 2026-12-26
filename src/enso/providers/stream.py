@@ -8,7 +8,7 @@ import logging
 from collections.abc import AsyncGenerator
 from dataclasses import replace
 
-from . import BaseProvider, SessionIdError, StreamEvent
+from . import BaseProvider, SessionIdError, StreamEvent, Usage
 
 log = logging.getLogger(__name__)
 
@@ -45,6 +45,8 @@ class ProviderStream:
         self.error = ""
         self.unparsed = ""
         self.stderr = b""
+        # Consumption is bookkeeping for the caller, never an event a reader has to handle.
+        self.usage: list[Usage] = []
 
     def feed(self, line: bytes) -> list[StreamEvent]:
         """Validate every session announcement before delivering any events on this line."""
@@ -54,6 +56,9 @@ class ProviderStream:
         try:
             raw = self.provider.parse_line(text)
             events = self.provider.parse_event(raw) if raw is not None else []
+            for event in events:
+                self.usage.extend(event.usage)
+            events = [event for event in events if event.kind != "usage"]
             if not events:
                 self.unparsed = text_tail(self.unparsed + text + "\n", DIAGNOSTIC_KEEP)
                 return []

@@ -532,6 +532,30 @@ whose entries carry `number`, `status`, `exit_code`, `output`, `error`, `session
 start at 1; a reaction hook when no executor ran uses attempt 0. Plain `runs show` displays
 these attempts too. Rows without recorded attempts have an empty array.
 
+## Usage
+
+Enso records what every agent turn consumed: scheduled and stage jobs, chat turns, and
+heartbeat assessments. Each turn adds one row per model to a ledger in `enso.db`, with its
+input, output, cache-read and cache-write tokens and the cost the provider's CLI reports.
+The ledger is kept when old runs are pruned.
+
+```text
+enso usage [--by GROUP] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--workspace W] [--json]
+```
+
+`--by` takes `workspace` (the default), `project`, `task`, `source` (`job`, `chat` or
+`heartbeat`), `ref` (the job, conversation or heartbeat), `model` or `day`. `--since` and
+`--until` are whole UTC days and both are included; without them every recorded turn counts.
+`--json` prints `{"by", "since", "until", "totals"}`, where each total has `name`, `turns`,
+the four token counts, `cost_usd` and `unpriced`.
+
+The cost is the provider's estimate at its list prices. An agent on a subscription is not
+billed by the token, so read the figure as a measure of work that compares workspaces and
+projects, not as an invoice. Only Claude reports usage today. A Claude CLI too old to
+report a turn's usage by model still has its tokens counted; those rows have no model or
+price, `unpriced` counts them, and the text output marks the total with `*`. Turns that
+ran before this version are not in the ledger.
+
 ## Tasks and projects
 
 `task add --route NAME` selects a declared path at intake; `--unique-ref KIND:VALUE` refuses

@@ -294,6 +294,32 @@ def add_knowledge_pins(paths: Paths) -> None:
         connection.execute("PRAGMA user_version = 5")
 
 
+def add_usage_ledger(paths: Paths) -> None:
+    """Add the usage ledger; earlier turns were never measured, so it starts empty."""
+    if not paths.db.exists():
+        return
+    with closing(sqlite3.connect(paths.db)) as connection, connection:
+        connection.execute("BEGIN IMMEDIATE")
+        application = connection.execute("PRAGMA application_id").fetchone()[0]
+        revision = connection.execute("PRAGMA user_version").fetchone()[0]
+        if application != 0x454E534F or revision not in (6, 7):
+            raise UpdateError("expected an Enso database at schema 6 or 7")
+        if revision == 7:
+            return
+        connection.execute(
+            "CREATE TABLE _enso_usage ("
+            "id INTEGER PRIMARY KEY, at TEXT NOT NULL, workspace TEXT NOT NULL, "
+            "source TEXT NOT NULL CHECK (source IN ('job', 'chat', 'heartbeat')), "
+            "ref TEXT NOT NULL DEFAULT '', run_id TEXT, project TEXT, task TEXT, "
+            "provider TEXT NOT NULL, model TEXT NOT NULL, "
+            "input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, "
+            "cache_read_tokens INTEGER NOT NULL DEFAULT 0, "
+            "cache_write_tokens INTEGER NOT NULL DEFAULT 0, cost_usd REAL)"
+        )
+        connection.execute("CREATE INDEX _enso_usage_at ON _enso_usage (at)")
+        connection.execute("PRAGMA user_version = 7")
+
+
 # 0.2.0 is revision zero. Keep every later step so installations may skip releases.
 # Lock files hold nothing to restore, so the first step declares no snapshot paths.
 MIGRATIONS: tuple[Migration, ...] = (
@@ -320,6 +346,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(
         9, "preserve and pause legacy workflows", lambda paths: ("enso.db",), pause_legacy_workflows
     ),
+    Migration(10, "add the usage ledger", lambda paths: ("enso.db",), add_usage_ledger),
 )
 
 

@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from . import log as logctx
-from .providers import BaseProvider
+from .providers import BaseProvider, Usage
 from .providers.stream import DIAGNOSTIC_KEEP, ProtocolError, ProviderStream, text_tail
 from .runs import OUTPUT_KEEP
 
@@ -40,6 +40,7 @@ class ProviderTurn:
     error: str = ""
     exit_code: int | None = None
     session_id: str | None = None
+    usage: tuple[Usage, ...] = ()
 
 
 async def finish_cleanup[T](operation: Awaitable[T]) -> T:
@@ -263,6 +264,7 @@ async def execute_turn(
         error=text_tail(error, DIAGNOSTIC_KEEP),
         exit_code=process.returncode,
         session_id=stream.session_id,
+        usage=tuple(stream.usage),
     )
 
 

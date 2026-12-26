@@ -16,7 +16,7 @@ from datetime import datetime
 from functools import partial
 from typing import Any
 
-from .. import db, execution, messages, routing
+from .. import db, execution, messages, routing, usage
 from ..config import Config, ConfigError, load_config
 from ..providers import make_provider
 from ..transports import Transport
@@ -476,6 +476,16 @@ class HeartbeatRunner:
             cwd=self.paths.workspace(beat.workspace),
             env=beat_env(config, current, attempt.run.id),
             timeout=beat.timeout,
+        )
+        await asyncio.to_thread(
+            usage.record,
+            self.paths,
+            result.usage,
+            workspace=beat.workspace,
+            source="heartbeat",
+            provider=agent.provider,
+            ref=beat.ref,
+            run_id=attempt.run.id,
         )
         await asyncio.to_thread(
             store.finish_run,
