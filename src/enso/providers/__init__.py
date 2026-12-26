@@ -54,12 +54,29 @@ def session_path(root: Path, name: str) -> Path:
 
 
 @dataclass(frozen=True)
+class Usage:
+    """What one model consumed in one turn, as the provider's CLI reported it.
+
+    ``cost_usd`` is the CLI's own estimate at list prices. A subscription is not billed
+    by the token, so it measures the work done, not an invoice.
+    """
+
+    model: str
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+    cost_usd: float | None = None
+
+
+@dataclass(frozen=True)
 class StreamEvent:
     """Unified event emitted by every provider's stdout parser."""
 
-    kind: Literal["response", "session", "error", "status"]
+    kind: Literal["response", "session", "error", "status", "usage"]
     text: str = ""
     session_id: str | None = None
+    usage: tuple[Usage, ...] = ()
 
 
 class BaseProvider(ABC):

@@ -7,6 +7,9 @@ All notable changes to Enso are documented here, following
 
 ### Added
 
+- Enso now records the tokens and list-price cost of every Claude turn, for jobs, chat and
+  heartbeats. `enso usage` totals them by workspace, project, task, source, model or day.
+  The update adds a ledger table to `enso.db`; turns from before the update are not counted.
 - The repository now holds a phone broker for Cloudflare Workers in `phone-broker/`, with
   scripts that create an ElevenLabs voice agent and attach a Twilio number. It deploys
   separately from Enso. See [Phone](docs/phone.md).

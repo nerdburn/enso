@@ -15,7 +15,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from . import connection_setup, db, messages, outbound, routing
+from . import connection_setup, db, messages, outbound, routing, usage
 from . import log as logctx
 from .config import Agent, Config, LiveConfig
 from .execution import terminate_process_tree
@@ -982,6 +982,15 @@ class Runtime:
                     await asyncio.to_thread(
                         db.touch_session, self.paths, conversation, provider.name
                     )
+                await asyncio.to_thread(
+                    usage.record,
+                    self.paths,
+                    stream.usage,
+                    workspace=workspace,
+                    source="chat",
+                    provider=provider.name,
+                    ref=conversation,
+                )
                 log.info("exit=%s events=%d", process.returncode, stream.events)
                 running.process = None
 

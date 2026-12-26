@@ -14,7 +14,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import IO, Any, Literal
 
-from .. import db, execution, messages, routing, runs, secrets, tasks, workflows
+from .. import db, execution, messages, routing, runs, secrets, tasks, usage, workflows
 from .. import log as logctx
 from ..config import (
     Config,
@@ -721,6 +721,18 @@ class JobRunner:
                 timeout=timeout,
                 label=f"job {job.ref}",
             )
+        await asyncio.to_thread(
+            usage.record,
+            self.paths,
+            turn.usage,
+            workspace=job.workspace,
+            source="job",
+            provider=agent.provider,
+            ref=job.ref,
+            run_id=run_id,
+            project=job.project,
+            task=stage.task.ref if stage is not None else None,
+        )
         error = turn.error
         if turn.status == "timeout":
             error = f"timed out after {job.timeout}s of provider runtime"

@@ -444,6 +444,8 @@ BEGIN DELETE FROM _enso_run_attempts WHERE run_id = OLD.id; END;
 
 
 def strip_current_workflows(connection):
+    """Undo what schemas 6 and 7 added, so an older database can be rebuilt from a fresh one."""
+    connection.execute("DROP TABLE _enso_usage")
     connection.execute("DROP TABLE _enso_workflow_outputs")
     connection.execute("ALTER TABLE _enso_tasks DROP COLUMN workflow_version")
     connection.execute("ALTER TABLE _enso_tasks DROP COLUMN route")
@@ -773,7 +775,8 @@ def test_job_migration_rebuilds_history_without_losing_attempts_or_user_objects(
     migrations.MIGRATIONS[4].apply(enso_home)
     migrations.MIGRATIONS[4].apply(enso_home)  # a retry recognizes the completed schema
     migrations.add_knowledge_pins(enso_home)
-    migrations.pause_legacy_workflows(enso_home)  # the current schema the readers below require
+    migrations.pause_legacy_workflows(enso_home)
+    migrations.add_usage_ledger(enso_home)  # the current schema the readers below require
     with db.reader(enso_home) as connection:
         assert [
             tuple(row)
@@ -1228,9 +1231,9 @@ def test_knowledge_pins_upgrade_matches_a_fresh_database_and_keeps_data(enso_hom
 
     migrations.apply(enso_home)
     migrations.apply(enso_home)
-    migrations.MIGRATIONS[8].apply(enso_home)  # a retry recognizes the completed schema
+    migrations.MIGRATIONS[9].apply(enso_home)  # a retry recognizes the completed schema
 
-    assert migrations.read_revision(enso_home) == 9 == migrations.latest_revision()
+    assert migrations.read_revision(enso_home) == 10 == migrations.latest_revision()
     fresh = Paths(tmp_path / "fresh")
     db.initialize(fresh)
     query = "SELECT sql FROM sqlite_master WHERE name = '_enso_knowledge_pins'"
@@ -1292,6 +1295,7 @@ def test_workflow_upgrade_preserves_and_pauses_old_work_and_effects(enso_home, p
         )
     migrations.pause_legacy_workflows(enso_home)
     migrations.pause_legacy_workflows(enso_home)
+    migrations.add_usage_ledger(enso_home)  # the current schema the readers below require
     preserved = tasks.get(enso_home, task.ref)
     assert preserved.workflow_version == 1 and preserved.claim_run_id is None
     assert preserved.stage == "triage" and preserved.body == task.body

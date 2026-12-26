@@ -25,7 +25,7 @@ from urllib.parse import quote
 
 from .config import LEGACY_HOME_MESSAGE, Paths, split_job_ref
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 APPLICATION_ID = 0x454E534F  # ENSO: distinguishes the new schema line from 0.1.x.
 
 _SCHEMA = """
@@ -237,6 +237,18 @@ CREATE TABLE _enso_worktrees (
 
 -- Notes pinned in the viewer, by permanent note id so a pin survives moves and renames.
 CREATE TABLE _enso_knowledge_pins (note_id TEXT PRIMARY KEY, pinned_at TEXT NOT NULL);
+
+-- What each provider turn consumed. Rows outlive their run, so a period can still be
+-- totalled after its runs are pruned.
+CREATE TABLE _enso_usage (
+  id INTEGER PRIMARY KEY, at TEXT NOT NULL, workspace TEXT NOT NULL,
+  source TEXT NOT NULL CHECK (source IN ('job', 'chat', 'heartbeat')),
+  ref TEXT NOT NULL DEFAULT '', run_id TEXT, project TEXT, task TEXT,
+  provider TEXT NOT NULL, model TEXT NOT NULL,
+  input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0,
+  cache_read_tokens INTEGER NOT NULL DEFAULT 0, cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+  cost_usd REAL);
+CREATE INDEX _enso_usage_at ON _enso_usage (at);
 """
 
 

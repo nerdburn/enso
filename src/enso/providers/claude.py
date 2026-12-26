@@ -12,6 +12,7 @@ from . import (
     SESSION_UUID_RE,
     BaseProvider,
     StreamEvent,
+    Usage,
     session_path,
     truncate_status,
 )
@@ -43,6 +44,50 @@ def tool_status(tool_name: str, tool_input: dict) -> str:
             return "Running subagent"
         case _:
             return f"Using {truncate_status(tool_name, 40)}"
+
+
+def _count(value: object) -> int:
+    return value if type(value) is int and value > 0 else 0
+
+
+def turn_usage(event: dict) -> tuple[Usage, ...]:
+    """Read one result event's consumption by model.
+
+    ``modelUsage`` and ``total_cost_usd`` accumulate over a resumed session, so only the
+    per-result figures are safe to add up. A CLI too old to send them still reports the
+    turn's token counts, without a model or a price.
+    """
+    by_model = event.get("model_usage_since_last_result")
+    if isinstance(by_model, dict):
+        found = []
+        for model, used in by_model.items():
+            if not isinstance(model, str) or not isinstance(used, dict):
+                continue
+            cost = used.get("costUSD")
+            found.append(
+                Usage(
+                    model=model,
+                    input_tokens=_count(used.get("inputTokens")),
+                    output_tokens=_count(used.get("outputTokens")),
+                    cache_read_tokens=_count(used.get("cacheReadInputTokens")),
+                    cache_write_tokens=_count(used.get("cacheCreationInputTokens")),
+                    cost_usd=float(cost)
+                    if isinstance(cost, (int, float)) and not isinstance(cost, bool) and cost >= 0
+                    else None,
+                )
+            )
+        return tuple(found)
+    used = event.get("usage")
+    if not isinstance(used, dict):
+        return ()
+    usage = Usage(
+        model="",
+        input_tokens=_count(used.get("input_tokens")),
+        output_tokens=_count(used.get("output_tokens")),
+        cache_read_tokens=_count(used.get("cache_read_input_tokens")),
+        cache_write_tokens=_count(used.get("cache_creation_input_tokens")),
+    )
+    return (usage,) if usage != Usage(model="") else ()
 
 
 def project_dir(cwd: str) -> Path:
@@ -135,6 +180,9 @@ class ClaudeProvider(BaseProvider):
             session_id = event.get("session_id")
             if isinstance(session_id, str) and session_id:
                 events.append(StreamEvent(kind="session", session_id=session_id))
+            usage = turn_usage(event)
+            if usage:
+                events.append(StreamEvent(kind="usage", usage=usage))
         return events
 
     def clear_session(self, session_id: str, cwd: str) -> str:

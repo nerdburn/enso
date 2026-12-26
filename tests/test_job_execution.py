@@ -13,7 +13,7 @@ import pytest
 
 from enso import execution
 from enso.execution import execute_turn
-from enso.providers import PROVIDER_CLASSES, ClaudeProvider, CodexProvider
+from enso.providers import PROVIDER_CLASSES, ClaudeProvider, CodexProvider, Usage
 from enso.providers import stream as provider_stream
 from enso.runs import OUTPUT_KEEP
 
@@ -318,3 +318,20 @@ async def test_exhausted_budget_never_launches_provider(tmp_path):
     provider = CodexProvider(write_cli(tmp_path, "Path('launched').touch()"))
     result = await invoke(provider, tmp_path, timeout=0)
     assert result.status == "timeout" and not (tmp_path / "launched").exists()
+
+
+async def test_a_turn_returns_what_it_used(tmp_path):
+    used = {"inputTokens": 2, "outputTokens": 3, "costUSD": 0.5}
+    event = {
+        "type": "result",
+        "session_id": SESSION,
+        "result": "done",
+        "model_usage_since_last_result": {"claude-haiku-5-5": used},
+    }
+    provider = ClaudeProvider(write_cli(tmp_path, f"print(json.dumps({event!r}))"))
+
+    turn = await invoke(provider, tmp_path, session_id=SESSION)
+
+    assert turn.status == "ok"
+    assert turn.usage == (Usage("claude-haiku-5-5", 2, 3, cost_usd=0.5),)
+    assert execution.ProviderTurn("ok").usage == ()
