@@ -12,6 +12,7 @@ import time
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import IO, Any, Literal
 
 from .. import db, execution, messages, routing, runs, secrets, tasks, usage, workflows
@@ -107,9 +108,74 @@ def time_remaining(seconds: float) -> str:
     )
 
 
-def acquire_lock(paths: Paths, ref: str) -> IO[str] | None:
-    """Take the per-job ``flock``, or None when another process holds it."""
-    return acquire_file_lock(paths.lock("jobs", *split_job_ref(ref)))
+def _instance_lock(paths: Paths, ref: str, slot: int) -> Path:
+    """Instance 0 keeps the job's original lock; a parallel stage job adds numbered ones."""
+    workspace, name = split_job_ref(ref)
+    if slot == 0:
+        return paths.lock("jobs", workspace, name)
+    return paths.lock("job-slots", workspace, name, str(slot))
+
+
+def _instance_locks(paths: Paths, ref: str) -> list[Path]:
+    """Every instance lock this job has ever used, whatever its ``parallel`` says today."""
+    first = _instance_lock(paths, ref, 0)
+    extra = paths.runtime_dir.joinpath("locks", "job-slots", *split_job_ref(ref))
+    numbered = sorted(extra.glob("*.lock")) if extra.is_dir() else []
+    return [first, *numbered]
+
+
+def acquire_lock(paths: Paths, ref: str, instances: int = 1) -> IO[str] | None:
+    """Take one of the job's instance ``flock``s, or None when other runs hold them all.
+
+    The file names its owning run while held (``own_lock``); it is emptied here first so a
+    new holder is never mistaken for the previous one.
+    """
+    for slot in range(max(1, instances)):
+        lock = acquire_file_lock(_instance_lock(paths, ref, slot))
+        if lock is not None:
+            lock.truncate(0)
+            return lock
+    return None
+
+
+def own_lock(lock: IO[str], run_id: str) -> None:
+    """Record which run holds an instance lock, for recovery to tell live rows from orphans."""
+    lock.truncate(0)
+    lock.write(run_id)
+    lock.flush()
+
+
+def acquire_all_locks(paths: Paths, ref: str) -> list[IO[str]] | None:
+    """Hold every instance of a job so none can start, or None while any is running."""
+    held: list[IO[str]] = []
+    for path in _instance_locks(paths, ref):
+        lock = acquire_file_lock(path)
+        if lock is None:
+            for other in held:
+                other.close()
+            return None
+        held.append(lock)
+    return held
+
+
+def run_is_live(paths: Paths, ref: str, run_id: str) -> bool:
+    """Whether a process still holds an instance lock for ``run_id``.
+
+    A held lock that names no run (an older Enso, or a run that has not opened its row yet)
+    may own any of the job's rows, so it keeps them all.
+    """
+    for path in _instance_locks(paths, ref):
+        lock = acquire_file_lock(path)
+        if lock is not None:
+            lock.close()
+            continue
+        try:
+            owner = path.read_text("utf-8").strip()
+        except OSError:
+            owner = ""
+        if not owner or owner == run_id:
+            return True
+    return False
 
 
 def acquire_project_slot(paths: Paths, project: str, limit: int) -> IO[str] | None:
@@ -122,7 +188,7 @@ def acquire_project_slot(paths: Paths, project: str, limit: int) -> IO[str] | No
 
 
 class JobRunner:
-    """Fires due jobs, runs them one instance at a time, and alerts on failure."""
+    """Fires due jobs, one instance each (a stage job up to ``parallel``), and alerts on failure."""
 
     def __init__(self, config: Config, transports: dict[str, Transport] | None = None):
         # The configuration this runner was built with: recovery and runs started outside
@@ -131,6 +197,7 @@ class JobRunner:
         self._live = LiveConfig(config)
         self.paths = config.paths
         self.transports = transports or {}
+        # Keyed by job ref; further instances of a parallel stage job are ``ref#2``, ``ref#3``…
         self._running: dict[str, asyncio.Task[RunResult]] = {}
         self._problems: dict[str, list[str]] = {}
         self._run_env: dict[str, dict[str, str]] = {}  # environment snapshots, never persisted
@@ -138,7 +205,11 @@ class JobRunner:
         self._sweep_locks: dict[str, asyncio.Lock] = {}  # one sweep per project at a time
 
     def running(self) -> list[str]:
+        """One entry per live run; a parallel stage job's further instances end ``#<n>``."""
         return sorted(name for name, task in self._running.items() if not task.done())
+
+    def _active(self, ref: str) -> int:
+        return sum(name == ref or name.startswith(f"{ref}#") for name in self._running)
 
     async def tick(self, now: datetime) -> None:
         """One scheduler pass: reload JOB.md files and start whatever is due."""
@@ -159,13 +230,13 @@ class JobRunner:
             project = config.projects.get(job.project or "")
             if job.stage and (job.workflow != 2 or project is None or not project.active):
                 continue
-            if not job.enabled or job.ref in problems or job.ref in self._running:
+            free = job.parallel - self._active(job.ref)
+            if not job.enabled or job.ref in problems or free <= 0:
                 continue
             if job.schedule is None:
                 # A stage job without a schedule fires when a task waits; an idle stage
                 # leaves no row and no line, so polling costs nothing to read later.
-                if await self._ready(job, config):
-                    self.start(job, trigger="ready", config=config)
+                await self._start_ready(job, "ready", config, free)
                 continue
             state = states.get(job.ref)
             try:
@@ -183,11 +254,8 @@ class JobRunner:
                     job.ref,
                     job.misfire_grace_seconds,
                 )
-            elif decision == "fire":
-                if job.stage is not None and not await self._ready(job, config):
-                    log.debug("%s: slot passed but no task is ready", job.ref)
-                    continue
-                self.start(job, trigger="schedule", config=config)
+            elif decision == "fire" and not await self._start_ready(job, "schedule", config, free):
+                log.debug("%s: slot passed but no task is ready", job.ref)
 
     async def maintenance_tick(self, now: datetime) -> None:
         """Deliver lifecycle reactions and sweep independently of job dispatch."""
@@ -207,13 +275,23 @@ class JobRunner:
         async with lock:
             return await taskflow.sweep(self.paths, config, key, self._sweep_failures)
 
-    async def _ready(self, job: Job, config: Config) -> bool:
+    async def _start_ready(self, job: Job, trigger: str, config: Config, free: int) -> int:
+        """Start one run, or one per waiting task of a stage job up to its free instances."""
+        count = 1 if job.stage is None else await self._ready(job, config, free)
+        for _ in range(count):
+            self.start(job, trigger=trigger, config=config)
+        return count
+
+    async def _ready(self, job: Job, config: Config, limit: int = 1) -> int:
+        """How many instances to start now: waiting tasks, up to the job's free instances."""
         assert job.project is not None and job.stage is not None
         try:
-            return await asyncio.to_thread(tasks.ready, self.paths, config, job.project, job.stage)
+            return await asyncio.to_thread(
+                tasks.ready_count, self.paths, config, job.project, job.stage, limit=limit
+            )
         except tasks.TaskError as exc:
             log.warning("%s: %s", job.ref, exc)
-            return False
+            return 0
 
     def start(
         self, job: Job, *, trigger: str, config: Config | None = None
@@ -222,11 +300,15 @@ class JobRunner:
         task = asyncio.create_task(
             self.run(job, trigger=trigger, config=config), name=f"job:{job.ref}"
         )
-        self._running[job.ref] = task
+        key, number = job.ref, 1
+        while key in self._running and job.parallel > 1:
+            number += 1
+            key = f"{job.ref}#{number}"
+        self._running[key] = task
 
         def forget(done: asyncio.Task[RunResult]) -> None:
-            if self._running.get(job.ref) is done:
-                del self._running[job.ref]
+            if self._running.get(key) is done:
+                del self._running[key]
             if not done.cancelled() and done.exception() is not None:
                 log.error("job %s crashed", job.ref, exc_info=done.exception())
 
@@ -247,32 +329,23 @@ class JobRunner:
         """Close ``running`` rows whose owner is gone; returns how many."""
         closed = 0
         for run in runs.unfinished(self.paths):
-            lock = acquire_lock(self.paths, run.job)
-            if lock is None:
-                # The row belongs to an ``enso job run`` still holding the per-job
-                # lock in another process (§3.9); it will close its own row.
+            if run_is_live(self.paths, run.job, run.id):
+                # The row belongs to an ``enso job run`` still holding one of the job's
+                # instance locks in another process (§3.9); it will close its own row.
                 continue
-            try:
-                if runs.abandon(self.paths, run.id, INTERRUPTED_ERROR):
-                    closed += 1
-                    message = f"run {run.id} ended ({INTERRUPTED_ERROR}) without a handoff"
-                    for ref in taskflow.release_orphans(self.paths, self.config, run.id, message):
-                        log.warning("run=%s released %s: %s", run.id, ref, INTERRUPTED_ERROR)
-            finally:
-                lock.close()
+            if runs.abandon(self.paths, run.id, INTERRUPTED_ERROR):
+                closed += 1
+                message = f"run {run.id} ended ({INTERRUPTED_ERROR}) without a handoff"
+                for ref in taskflow.release_orphans(self.paths, self.config, run.id, message):
+                    log.warning("run=%s released %s: %s", run.id, ref, INTERRUPTED_ERROR)
         # An older process may have closed its row before releasing its task claim.
         # Reconcile these independently, including when retention removed the old row.
         for task in tasks.orphaned_job_claims(self.paths):
             assert task.claim_actor is not None and task.claim_run_id is not None
-            lock = acquire_lock(self.paths, task.claim_actor.removeprefix("job:"))
-            if lock is None:
+            job = task.claim_actor.removeprefix("job:")
+            if run_is_live(self.paths, job, task.claim_run_id):
                 continue
-            try:
-                taskflow.release_orphans(
-                    self.paths, self.config, task.claim_run_id, INTERRUPTED_ERROR
-                )
-            finally:
-                lock.close()
+            taskflow.release_orphans(self.paths, self.config, task.claim_run_id, INTERRUPTED_ERROR)
         return closed
 
     # -- One run --
@@ -314,7 +387,7 @@ class JobRunner:
                     raise ValueError("job path does not match its owning workspace")
             except ValueError as exc:
                 return RunResult("skipped", error=str(exc))
-            lock = await self._lock(acquire_lock, self.paths, job.ref)
+            lock = await self._lock(acquire_lock, self.paths, job.ref, job.parallel)
             if lock is None:
                 log.info("already running (lock held); skipping this trigger")
                 return RunResult("skipped", error="already running")
@@ -324,7 +397,7 @@ class JobRunner:
                 if problem:
                     log.info(problem)
                     return RunResult("skipped", error=problem)
-                return await self._run_locked(job, trigger, selected)
+                return await self._run_locked(job, trigger, selected, lock)
             finally:
                 # last_run was already stamped at dispatch in tick(); re-stamping here with
                 # the completion time would shift the anchor a long run computes its next
@@ -342,7 +415,13 @@ class JobRunner:
             raise
 
     async def _open_run(
-        self, job: Job, trigger: str, effort: str | None, kind: str, config: Config
+        self,
+        job: Job,
+        trigger: str,
+        effort: str | None,
+        kind: str,
+        config: Config,
+        lock: IO[str] | None = None,
     ) -> str:
         """Do not strand a late database insertion when admission is cancelled."""
         opening = asyncio.create_task(
@@ -360,13 +439,17 @@ class JobRunner:
                 )
             )
             raise
+        if lock is not None:
+            own_lock(lock, run_id)
         return run_id
 
-    async def _run_locked(self, job: Job, trigger: str, config: Config) -> RunResult:
+    async def _run_locked(
+        self, job: Job, trigger: str, config: Config, lock: IO[str] | None = None
+    ) -> RunResult:
         agent = job.agent
         effort = routing.clamp_effort(agent.provider, agent.model, agent.effort) if agent else None
         kind = execution_kind(job, config)
-        run_id = await self._open_run(job, trigger, effort, kind, config)
+        run_id = await self._open_run(job, trigger, effort, kind, config, lock)
         log.info(
             "start run=%s trigger=%s kind=%s workspace=%s timeout=%ss",
             run_id,

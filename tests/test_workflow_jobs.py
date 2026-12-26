@@ -1165,3 +1165,61 @@ async def test_stage_command_and_checks_share_declared_secrets(enso_home, raw_co
     )
     assert result.status == "ok", result.error
     assert tasks.get(enso_home, task.ref).stage == "done"
+
+
+async def test_a_parallel_stage_job_runs_waiting_tasks_at_once(
+    enso_home: Paths, raw_config: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = workflow_config(enso_home, raw_config, ["work"], max_concurrency=3)
+    for title in ("One", "Two", "Three"):
+        tasks.create(enso_home, config, "EN", title, actor="user:test")
+    active = peak = 0
+
+    async def turn(*args: object, **kwargs: object) -> ProviderTurn:
+        nonlocal active, peak
+        env = kwargs["env"]
+        assert isinstance(env, dict)
+        submit(enso_home, config, env)
+        active += 1
+        peak = max(peak, active)
+        await asyncio.sleep(0.2)
+        active -= 1
+        return ProviderTurn("ok", output="done", exit_code=0)
+
+    monkeypatch.setattr(runner_module.execution, "execute_turn", turn)
+    stage_job(enso_home, config, parallel=2)
+    runner = JobRunner(config, {"slack": FakeTransport()})
+    await runner.tick(NOW)
+    assert runner.running() == ["default:work", "default:work#2"]  # two instances, not three
+    results = await asyncio.gather(*runner._running.values())
+    assert [result.status for result in results] == ["ok", "ok"] and peak == 2
+    assert sorted(result.task for result in results) == ["EN-001", "EN-002"]
+    assert tasks.get(enso_home, "EN-003").stage == "work"
+
+    await runner.tick(NOW)  # one task left: one instance, however many are free
+    assert runner.running() == ["default:work"]
+    await asyncio.gather(*runner._running.values())
+    assert [tasks.get(enso_home, f"EN-00{n}").stage for n in (1, 2, 3)] == ["done"] * 3
+    assert len(runs.list_runs(enso_home)) == 3
+
+
+def test_parallel_belongs_to_stage_jobs_without_a_concurrency_group(
+    enso_home: Paths, raw_config: dict
+) -> None:
+    config = workflow_config(enso_home, raw_config, ["work"])
+    assert stage_job(enso_home, config, parallel=4).parallel == 4
+    assert stage_job(enso_home, config).parallel == 1
+    grouped = write_job(
+        enso_home,
+        "work",
+        omit=["schedule"],
+        project="EN",
+        stage="work",
+        parallel=2,
+        concurrency={"group": "db", "on_busy": "skip"},
+    )
+    assert "parallel cannot be combined with concurrency" in parse_job(grouped, config)[1]
+    alone = write_job(enso_home, "nightly", parallel=2)
+    assert "parallel is only allowed on a stage job" in parse_job(alone, config)[1]
+    zero = write_job(enso_home, "work", omit=["schedule"], project="EN", stage="work", parallel=0)
+    assert "parallel must be a positive integer" in parse_job(zero, config)[1]

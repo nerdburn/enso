@@ -131,6 +131,8 @@ the [viewer](web.md) name the file and its problems; Enso does not repair job co
 - Nested blocks require the fields shown above. `concurrency.max_wait` is valid only with
   `on_busy: wait`.
 - `project` and `stage` must name a configured project and one of its non-human stages.
+- `parallel` is a positive integer, allowed only on a stage job and never together with
+  `concurrency`. See [Parallel stage jobs](#parallel-stage-jobs).
 
 Quote values that YAML would otherwise treat as syntax or another type:
 
@@ -246,6 +248,29 @@ Command and integration stages use the same transaction/evidence path without a 
 A failed or interrupted execution preserves its diagnostic and work for recovery.
 [Tasks](tasks.md#claims-and-readiness) owns the claim rules and
 [Concepts](concepts.md#how-a-stage-job-run-flows) an overview.
+
+### Parallel stage jobs
+
+A stage job runs one task at a time unless it sets `parallel`:
+
+```yaml
+project: EN
+stage: build
+parallel: 4   # default 1
+```
+
+Each minute Enso starts one instance per waiting task, up to `parallel` instances of that
+job in total. Every instance is an ordinary run with its own row, claim, worktree and
+timeout, so the run history and `enso task stop` work as they do for a single instance.
+The scheduler lists further instances as `<workspace>:<job>#2`, `#3` and so on while they
+run. The project's `max_concurrency` still caps all stage runs of the project together:
+set it at least as high as the instances you expect to run at once, or the extra ones
+finish as `skipped` with `project <KEY> is at its run limit`.
+
+Instances share the job's directory, gate and postrun scripts, so those must be safe to
+run side by side. A stage without a worktree also shares its working directory. `parallel`
+cannot be combined with `concurrency`, whose purpose is to serialize runs. Lowering
+`parallel` lets running instances finish and starts no new ones above the new number.
 
 ### Command stage results
 

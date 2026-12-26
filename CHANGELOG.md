@@ -16,6 +16,10 @@ All notable changes to Enso are documented here, following
 - Manage an optional local inventory of agents with `enso fleet`. Bootstrap a new agent on
   an SSH host or exe.dev VM, see current setup progress, reapply a preset, and inspect
   chat and preset readiness separately.
+- A stage job can run several tasks at once: `parallel: N` in `JOB.md` starts one instance
+  per waiting task, up to N, each with its own run row, claim and worktree. The project's
+  `max_concurrency` still caps the total. One job with `parallel` replaces numbered copies
+  of the same stage job.
 
 ## [0.7.0] - 2026-12-18
 
