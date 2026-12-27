@@ -16,7 +16,7 @@ Enso versions you tested. Add an executable file named `guard` with a shebang.
 {
   "version": 1,
   "name": "review",
-  "requires": ["0.8.0", "0.9.0"],
+  "requires": ["0.9.0"],
   "hooks": [
     {"event": "before-merge", "command": "guard", "required": true,
      "project": "EN", "stage": "integrate", "reason": "Approval missing"}
