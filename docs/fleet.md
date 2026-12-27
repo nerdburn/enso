@@ -127,7 +127,8 @@ an interruption. For an already ready installation use the original create
 command with `--reconfigure`. This can also rerun the selected preset.
 
 Status compares the installed digest to the local folder and reports doctor
-findings, including service failures. It never runs package check commands.
+findings, including service failures and the most recent explicit health
+test for the installed version. It never runs package check commands.
 Run `enso extension check NAME` on the target for an explicit health test.
 Unassigned installed packages show as off for fleet management. Changing a
 selection never removes packages or overwrites drift. Review and remove the

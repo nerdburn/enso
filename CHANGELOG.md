@@ -12,7 +12,7 @@ All notable changes to Enso are documented here, following
   heartbeat diagnostics in history. Existing installations keep their defaults.
 - Install private extensions with workflow hooks, supervised services and
   workspace content. Fleet can assign reviewed packages to new installations
-  and report changes to their files and services.
+  and report changes to their files, service status and last explicit health test.
 
 ## [0.8.0] - 2026-12-26
 

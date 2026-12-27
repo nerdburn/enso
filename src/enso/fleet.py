@@ -273,6 +273,10 @@ def extension_checks(a: Agent, report: dict[str, Any]) -> dict[str, dict[str, st
             status, detail = "error", "installed files differ from operator source"
         else:
             status, detail = "ready", "source matches and services are healthy"
+        if row and "check" in row:
+            detail += f" · last check {row['check']}"
+            if row.get("checked_at"):
+                detail += f" at {row['checked_at']}"
         checks[f"Extension {name}"] = {"state": status, "detail": detail}
     return checks
 

@@ -235,3 +235,44 @@ def test_transfer_digest_mismatch_leaves_no_install(enso_home, tmp_path):
     source = bundle(tmp_path)
     assert cli("install", source, "--expect-digest", "0" * 64)[0] == 1
     assert not (enso_home.extensions / "review").exists()
+
+
+def test_check_status_scoped_to_install_and_version(enso_home, tmp_path, monkeypatch):
+    package = bundle(tmp_path, check="run", code='echo sensitive; test -f "$HOME/pass"')
+    extensions.install(enso_home, package)
+    assert cli("status")[1]["extensions"][0]["check"] == "not run"
+    assert cli("check", "review")[0] == 1
+    code, result = cli("status")
+    assert code == 1 and result["extensions"][0]["check"] == "failed"
+    assert "sensitive" not in json.dumps(result)
+    receipt = enso_home.runtime_dir / "extensions/review/last.check.json"
+    assert "sensitive" not in receipt.read_text()
+    (Path.home() / "pass").touch()
+    assert cli("status")[0] == 1
+    assert cli("check", "review")[0] == 0
+    row = cli("status")[1]["extensions"][0]
+    assert row["check"] == "passed" and row["checked_at"]
+    with monkeypatch.context() as m:
+        m.setattr(extensions, "__version__", "100.0.0")
+        assert extensions._last_check(enso_home, extensions.inspect(package, removing=True)) == {
+            "check": "not run"
+        }
+    local = receipt.with_name("user-notes")
+    local.write_text("keep")
+    extensions.remove(enso_home, "review")
+    assert local.read_text() == "keep"
+    assert not receipt.exists()
+    extensions.install(enso_home, package)
+    assert cli("status")[1]["extensions"][0]["check"] == "not run"
+
+
+def test_missing_secrets_and_unregistered_folders(enso_home, tmp_path):
+    extensions.install(enso_home, bundle(tmp_path, secrets=["TEST_API"]))
+    assert cli("check", "review")[0] == 1
+    secrets.add(enso_home, "TEST_API", "synthetic")
+    assert cli("check", "review")[0] == 0
+    (enso_home.extensions / "unexpected").mkdir()
+    code, result = cli("status")
+    assert code == 1 and any(
+        row.get("error") == "unregistered extension directory" for row in result["extensions"]
+    )

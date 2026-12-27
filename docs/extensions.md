@@ -66,6 +66,10 @@ package root, run directly there without arguments. Optional fields include
   start. Status and doctor report process state and file drift without
   executing package code. `check` names an optional command for an explicit
   health test, receiving `{"event":"check"}`. A nonzero exit fails that test.
+  Status, doctor and Fleet show the last explicit result and UTC time for
+  the installed package and Enso version. A failure remains visible until
+  a successful recheck. Only the result and metadata are saved. Without a
+  command, an explicit check validates that the declared secrets resolve.
 - `timeout` sets whole seconds per hook or check, default 15, range 1–120.
 - `hooks` contains up to 32 entries with an event and command. Optional
   project and stage filters match exactly. Only before events allow

@@ -14,6 +14,7 @@ import sqlite3
 import stat
 import tempfile
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from itertools import islice
 from pathlib import Path
 from typing import Any
@@ -367,6 +368,12 @@ def remove(paths: Paths, name: str) -> None:
                 trash = Path(tmp) / str(i)
                 item.rename(trash)
                 undo.callback(trash.rename, item)
+            state = _health_file(paths, name)
+            if os.path.lexists(state):
+                if state.is_symlink() or not state.is_file():
+                    raise ValueError("invalid health check receipt")
+                state.rename(Path(tmp) / "check")
+                undo.callback((Path(tmp) / "check").rename, state)
             _save(paths, entries)
             undo.pop_all()
 
@@ -459,7 +466,30 @@ async def emit(
 
 
 def _state(paths: Paths, name: str, service: str) -> Path:
-    return paths.runtime_dir / "extensions" / name / (service + ".json")
+    root = paths.runtime_dir / "extensions"
+    for folder in (root, root / name):
+        if os.path.lexists(folder):
+            _directory(folder)
+    return root / name / (service + ".json")
+
+
+def _health_file(paths: Paths, name: str) -> Path:
+    # A dot cannot occur in a service name.
+    return _state(paths, name, "last.check")
+
+
+def _last_check(paths: Paths, package: Package) -> dict[str, str]:
+    if "check" not in package.manifest:
+        return {}
+    receipt = maintenance.read_json(_health_file(paths, package.name))
+    if receipt.get("digest") != package.digest or receipt.get("version") != __version__:
+        return {"check": "not run"}
+    if not isinstance(receipt.get("at"), str) or type(receipt.get("ok")) is not bool:
+        raise ValueError("invalid extension check receipt")
+    result = {"check": "passed" if receipt["ok"] else "failed", "checked_at": receipt["at"]}
+    if not receipt["ok"]:
+        result["error"] = "last health check failed"
+    return result
 
 
 def status(paths: Paths) -> list[dict[str, Any]]:
@@ -467,6 +497,15 @@ def status(paths: Paths) -> list[dict[str, Any]]:
     rows = []
     try:
         entries = _registry(paths)
+        if paths.extensions.exists():
+            for path in sorted(paths.extensions.iterdir()):
+                if path.name not in entries:
+                    rows.append(
+                        {
+                            "name": path.name if NAME.fullmatch(path.name) else "unknown",
+                            "error": "unregistered extension directory",
+                        }
+                    )
     except ERRORS:
         return [{"name": "registry", "error": "unreadable extension registry"}]
     for name, entry in sorted(entries.items()):
@@ -502,6 +541,7 @@ def status(paths: Paths) -> list[dict[str, Any]]:
                         running = os.getpgid(record["pid"]) == record["pid"]
                 services[service] = "running" if running else "stopped"
             row["services"] = services
+            row.update(_last_check(paths, package))
             if "stopped" in services.values():
                 row["error"] = "service stopped"
         except ERRORS:
@@ -516,15 +556,29 @@ async def check(paths: Paths, name: str) -> None:
         raise ValueError("unknown extension")
     package = await asyncio.to_thread(_load, paths, name, entries[name])
     command = package.manifest.get("check")
-    if command and await _invoke(paths, package, command, {"event": "check"}) != 0:
+    if not command:
+        await asyncio.to_thread(_environment, paths, package)
+        return
+    try:
+        ok = await _invoke(paths, package, command, {"event": "check"}) == 0
+    except ERRORS:
+        ok = False
+    receipt = {
+        "digest": package.digest,
+        "version": __version__,
+        "at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "ok": ok,
+    }
+    await asyncio.to_thread(maintenance.write_json, _health_file(paths, name), receipt)
+    if not ok:
         raise ValueError("extension check failed or timed out")
 
 
 async def _service(paths: Paths, package: Package, service: str, command: str) -> None:
     label = f"extension {package.name}/{service}"
-    state = _state(paths, package.name, service)
     process = None
     try:
+        state = _state(paths, package.name, service)
         environment = await asyncio.to_thread(_environment, paths, package)
         environment["ENSO_EXTENSION_SERVICE"] = service
         process = await execution.spawn_process(
@@ -545,8 +599,8 @@ async def _service(paths: Paths, package: Package, service: str, command: str) -
     finally:
         if process is not None:
             await execution.finish_cleanup(execution.terminate_background_process(process, label))
-        with contextlib.suppress(OSError):
-            state.unlink(missing_ok=True)
+            with contextlib.suppress(OSError):
+                state.unlink(missing_ok=True)
 
 
 async def supervise(paths: Paths) -> None:
