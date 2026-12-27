@@ -1223,3 +1223,25 @@ def test_parallel_belongs_to_stage_jobs_without_a_concurrency_group(
     assert "parallel is only allowed on a stage job" in parse_job(alone, config)[1]
     zero = write_job(enso_home, "work", omit=["schedule"], project="EN", stage="work", parallel=0)
     assert "parallel must be a positive integer" in parse_job(zero, config)[1]
+
+
+async def test_stage_refusal_blocks_and_releases_claim(enso_home, raw_config, tmp_path):
+    from test_extensions import bundle, required
+
+    from enso import extensions
+
+    source = bundle(
+        tmp_path,
+        hooks=[required(event="before-stage", reason="Operator review required")],
+        code="exit 3",
+    )
+    extensions.install(enso_home, source)
+    config = workflow_config(
+        enso_home, raw_config, [{"name": "work", "command": "touch unexpected"}]
+    )
+    task = tasks.create(enso_home, config, "EN", "Example", actor="user:test")
+    result = await JobRunner(config).run(stage_job(enso_home, config), trigger="manual")
+    assert result.status == "error" and "Operator review required" in result.error
+    assert not (enso_home.project("default", "EN") / "unexpected").exists()
+    settled = tasks.get(enso_home, task.ref)
+    assert settled.stage == "blocked" and settled.claim_run_id is None

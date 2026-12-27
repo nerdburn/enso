@@ -86,6 +86,7 @@ HOME: tuple[Entry, ...] = (
     Entry("skills", REQUIRED, "the installed and hand-written skills"),
     Entry("shared", REQUIRED, "what every workspace shares"),
     Entry("workspaces", REQUIRED, "one directory per workspace"),
+    Entry("extensions", MANAGED, "trusted local packages", real_directory=True),
     Entry("config.json", MANAGED, "the configuration", private=True),
     Entry("config.example.json", MANAGED, "the editable configuration template"),
     Entry("enso.db", MANAGED, "runs, tasks, beats, pins, and encrypted secrets"),

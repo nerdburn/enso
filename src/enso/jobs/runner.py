@@ -15,7 +15,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import IO, Any, Literal
 
-from .. import db, execution, messages, routing, runs, secrets, tasks, usage, workflows
+from .. import db, execution, extensions, messages, routing, runs, secrets, tasks, usage, workflows
 from .. import log as logctx
 from ..config import (
     Config,
@@ -559,6 +559,22 @@ class JobRunner:
         await asyncio.to_thread(tasks.settle_dependencies, self.paths, config)
         if job.project is not None:
             settled = await asyncio.to_thread(tasks.get, self.paths, stage.task.ref)
+            await extensions.emit(
+                self.paths,
+                "after-stage",
+                project=job.project,
+                stage=stage.task.stage,
+                task=stage.task.ref,
+                data={"next": settled.stage},
+            )
+            if settled.stage == "blocked":
+                await extensions.emit(
+                    self.paths,
+                    "task-blocked",
+                    project=job.project,
+                    stage=stage.task.stage,
+                    task=stage.task.ref,
+                )
             if settled.finished:
                 await self._sweep(job.project, config)
 
@@ -643,6 +659,13 @@ class JobRunner:
         config: Config,
     ) -> RunResult:
         """One executor/check loop for ordinary jobs and workflow stages."""
+        if stage is not None:
+            task = stage.task
+            refusal = await extensions.emit(
+                self.paths, "before-stage", project=task.project, stage=task.stage, task=task.ref
+            )
+            if refusal:
+                return RunResult("error", run_id, error=refusal)
         initial = (
             stage.prompt
             if stage is not None

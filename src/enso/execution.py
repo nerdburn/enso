@@ -148,7 +148,7 @@ async def terminate_background_process(process: asyncio.subprocess.Process, labe
     await _signal_process_group(process, process.pid, signal.SIGKILL, TERMINATE_GRACE_SECONDS)
 
 
-async def _spawn(*cmd: str, label: str, **options: Any) -> asyncio.subprocess.Process:
+async def spawn_process(*cmd: str, label: str, **options: Any) -> asyncio.subprocess.Process:
     """Retain ownership of a child even when cancellation lands during its creation."""
     worker = asyncio.create_task(asyncio.create_subprocess_exec(*cmd, **options))
     try:
@@ -213,7 +213,7 @@ async def execute_turn(
             batch=False,
             cwd=str(cwd),
         )
-        process = await _spawn(
+        process = await spawn_process(
             *cmd,
             label=f"{provider.name} background turn",
             stdin=asyncio.subprocess.DEVNULL,
@@ -373,7 +373,7 @@ async def run_process(
     """
     # No stream ``limit``: the chunked reader never calls readline, and the default
     # buffer with its flow control keeps the pipe bounded while the tail is trimmed.
-    process = await _spawn(
+    process = await spawn_process(
         *cmd,
         label=label,
         stdin=asyncio.subprocess.PIPE if stdin is not None else asyncio.subprocess.DEVNULL,

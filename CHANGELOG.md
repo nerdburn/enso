@@ -10,6 +10,8 @@ All notable changes to Enso are documented here, following
 - Project owners can allow ordinary test edits while retaining checks and explicit
   protections. Operators can mute runner alerts per transport and keep threaded
   heartbeat diagnostics in history. Existing installations keep their defaults.
+- Install private extensions with workflow hooks, supervised services and
+  workspace content. Inspect their files and service status with Enso doctor.
 
 ## [0.8.0] - 2026-12-26
 

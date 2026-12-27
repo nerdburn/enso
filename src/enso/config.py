@@ -125,6 +125,10 @@ class Paths:
         return self.home / "cache"
 
     @property
+    def extensions(self) -> Path:
+        return self.home / "extensions"
+
+    @property
     def runtime_dir(self) -> Path:
         """Managed releases, update receipts and restart coordination for this home."""
         return self.home / "runtime"

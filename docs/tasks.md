@@ -394,6 +394,12 @@ checks or human stages where useful. Integration never implies permission to pus
 or publish. Use `--preset basic` for one unchecked `work` stage. The bundled `enso-projects`
 skill helps configure either process.
 
+## Extension hooks
+
+[Installed extensions](extensions.md#events) can refuse a workflow job before
+execution or a local integration before the Git update. Enso rechecks the
+candidate after the hook. A refusal records a task failure with its reason.
+
 ## Lifecycle scripts
 
 Task transitions and worktree lifetime are separate. Project `setup` prepares a fresh

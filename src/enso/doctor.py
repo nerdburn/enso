@@ -18,7 +18,7 @@ import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import audit, db, heartbeat, knowledge, service, web
+from . import audit, db, extensions, heartbeat, knowledge, service, web
 from .config import Config, Paths, check_config
 from .formatting import notification_text, preview
 from .jobs import load_jobs
@@ -135,6 +135,12 @@ def run(paths: Paths) -> Report:
         _heartbeat(paths, config),
         _knowledge(paths),
     ]
+    if entries := extensions.status(paths):
+        section = Section("extensions", details={"extensions": entries})
+        for entry in entries:
+            if "error" in entry:
+                section.problems.append(f"{entry['name']}: {entry['error']}")
+        sections.append(section)
     return Report(paths.home, sections)
 
 

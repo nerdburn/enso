@@ -28,6 +28,7 @@ from .. import (
     usage,
     workspaces,
 )
+from .. import extensions as extension_runtime
 from .. import log as logsetup
 from ..config import Config, ConfigError, Paths, check_config, load_config, valid_workspace_name
 from ..connection_setup import PairingError, service_receiver
@@ -52,6 +53,7 @@ from .common import (
     run,
 )
 from .connect import connect_app
+from .extensions import extension_app
 from .fleet import fleet_app
 from .heartbeat import heartbeat_app
 from .jobs import job_app, runs_app
@@ -80,6 +82,7 @@ service_app = typer.Typer(
 app.command("setup")(setup_wizard)
 app.add_typer(client_app, name="client")
 app.add_typer(fleet_app, name="fleet")
+app.add_typer(extension_app, name="extension")
 app.add_typer(config_app, name="config")
 app.add_typer(secret_app, name="secret")
 app.add_typer(workflow_app, name="workflow")
@@ -205,6 +208,10 @@ async def _serve(
     watcher = asyncio.create_task(
         _watch_update(runtime, runner, heartbeat_runner, transports), name="daemon-state"
     )
+    # Extension failures are reported separately and never end the receiver.
+    services = asyncio.create_task(
+        extension_runtime.supervise(runtime.paths), name="extension-services"
+    )
     supervised = [*tasks, scheduler, watcher]
     try:
         done, _ = await asyncio.wait(supervised, return_when=asyncio.FIRST_COMPLETED)
@@ -227,10 +234,12 @@ async def _serve(
         # Running jobs are stopped here too, so their run rows close and their process
         # trees die before the loop goes; a cancelled run never alerts, so it does not
         # matter that the transports may already be gone.
+        services.cancel()
         for task in supervised:
             task.cancel()
         await asyncio.gather(
             *supervised,
+            services,
             runner.stop(),
             heartbeat_runner.stop(),
             return_exceptions=True,

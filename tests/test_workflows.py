@@ -1069,3 +1069,34 @@ async def test_project_test_policy_respects_required_inputs(
         assert result.status == "accepted", result.feedback
     else:
         assert result.status == "failed" and "approve-rules" in result.feedback
+
+
+async def test_required_extension_refuses_land_before_ref_update(
+    enso_home, project_config, repo, tmp_path
+):
+    from test_extensions import bundle, required
+
+    from enso import extensions
+
+    source = bundle(tmp_path, hooks=[required(reason="Preview is unavailable")], code="exit 3")
+    extensions.install(enso_home, source)
+    config = configure(
+        enso_home,
+        project_config,
+        [
+            {
+                "name": "integrate",
+                "integrate": True,
+                "checks": [{"name": "verify", "command": "true"}],
+            }
+        ],
+        repo=repo,
+    )
+    task = held(enso_home, config)
+    cwd = worktrees.worktree_path(enso_home, config.projects["EN"], task.ref)
+    commit_file(cwd, "change.txt", "ok", "feat: proposed change")
+    submit(enso_home, config, task.ref)
+    result = await workflows.evaluate(enso_home, config, task.ref, "r1", dict(os.environ))
+    assert result.status == "failed" and "Preview is unavailable" in result.feedback
+    assert not (repo / "change.txt").exists()
+    assert "Preview is unavailable" in workflows.history(enso_home, task.ref)[0]["error"]

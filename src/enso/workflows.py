@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import db, execution, locks, messages, tasks, workflow_state, worktrees
+from . import db, execution, extensions, locks, messages, tasks, workflow_state, worktrees
 from .config import (
     Config,
     ConfigError,
@@ -675,6 +675,11 @@ def _validate_transition(
     tx["route"] = selected
 
 
+async def _verify_hook_candidate(cwd: Path, candidate: str) -> None:
+    if await execution.run_sync(_candidate_changed, cwd, candidate):
+        raise tasks.TaskError("Candidate changed during merge hooks.")
+
+
 async def evaluate(
     paths: Paths, config: Config, ref: str, run_id: str, env: dict[str, str]
 ) -> Evaluation:
@@ -802,6 +807,19 @@ async def evaluate(
                 )
             if stage.integrate:
                 assert candidate and target_sha
+                merge_data = {"candidate": candidate, "base": target_sha}
+                refusal = await extensions.emit(
+                    paths,
+                    "before-merge",
+                    project=project.key,
+                    stage=stage.name,
+                    task=ref,
+                    data=merge_data,
+                )
+                if refusal:
+                    raise tasks.TaskError(refusal)
+                _check_current(paths, config, tx)
+                await _verify_hook_candidate(cwd, candidate)
                 tx["integration"] = {
                     "phase": "applying",
                     "candidate": candidate,
@@ -818,6 +836,14 @@ async def evaluate(
                 _update(paths, tx)  # durable intent before the local Git ref update
                 await execution.run_sync(
                     _finish_integration, paths, project, tx, candidate, target_sha
+                )
+                await extensions.emit(
+                    paths,
+                    "after-merge",
+                    project=project.key,
+                    stage=stage.name,
+                    task=ref,
+                    data=merge_data,
                 )
                 _check_current(paths, config, tx)
         _check_current(paths, config, tx)
