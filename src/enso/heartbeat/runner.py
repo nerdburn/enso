@@ -500,7 +500,11 @@ class HeartbeatRunner:
         )
 
     async def _notices(self, config: Config) -> None:
-        pending = await asyncio.to_thread(store.pending_notices, self.paths)
+        pending = await asyncio.to_thread(
+            store.pending_notices,
+            self.paths,
+            thread_diagnostics=config.heartbeat.thread_diagnostics,
+        )
         for ref in dict.fromkeys(f"HB-{event.beat_id:03d}" for event in pending):
             acquiring = asyncio.create_task(asyncio.to_thread(store.acquire_lock, self.paths, ref))
             try:
@@ -531,7 +535,12 @@ class HeartbeatRunner:
         transport = self.transports.get(transport_name)
         if transport is None:
             return
-        pending = await asyncio.to_thread(store.pending_notices, self.paths, ref=ref)
+        pending = await asyncio.to_thread(
+            store.pending_notices,
+            self.paths,
+            ref=ref,
+            thread_diagnostics=config.heartbeat.thread_diagnostics,
+        )
         for event in pending:
             text = execution.alert_text(f"Heartbeat: {beat.title}", event.message)
             source = f"beat:{ref}:notice:{event.id}"

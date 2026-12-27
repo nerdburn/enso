@@ -161,6 +161,12 @@ the authorized action remains useful. An explicit expiry closes the beat without
 Failures and recoveries notify the saved destination/thread; quiet checks and ordinary
 successful runs do not send automatic updates. The agent sends useful results explicitly.
 
+Set `heartbeat.thread_diagnostics` to `false` to keep check and run failures
+and recoveries out of notification threads. The default is `true`. Muted events
+remain in history and do not hold closed beats past retention. Restoring the
+default makes retained, undelivered events eligible again. Expiry and missed
+one-shot notices, unthreaded notices and explicit messages remain eligible.
+
 ## Configuration and retention
 
 ```json

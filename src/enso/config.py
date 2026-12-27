@@ -271,6 +271,7 @@ class HeartbeatConfig:
 
     enabled: bool = True
     retention_days: int = 30
+    thread_diagnostics: bool = True
 
 
 @dataclass(frozen=True)
@@ -360,6 +361,7 @@ class ProjectConfig:
     script_timeout: int = 600
     workflow: int = 2
     enabled: bool = True
+    protect_tests: bool = True
     paths: dict[str, tuple[str, ...]] = field(default_factory=dict)
     default_path: str | None = None
 
@@ -414,6 +416,7 @@ class ProjectConfig:
             "worktree_root": self.worktree_root,
             "base": self.base,
             "max_concurrency": self.max_concurrency,
+            "protect_tests": self.protect_tests,
             "hooks": self.hooks,
             "script_timeout": self.script_timeout,
             "workflow": self.workflow,
@@ -442,6 +445,7 @@ class Config:
     web: WebConfig
     secret_key: Path
     projects: dict[str, ProjectConfig] = field(default_factory=dict)
+    muted_job_alerts: tuple[str, ...] = ()
     heartbeat: HeartbeatConfig = field(default_factory=HeartbeatConfig)
     phone: PhoneConfig = field(default_factory=PhoneConfig)
     source_hash: str | None = None
@@ -563,6 +567,7 @@ ROOT_KEYS = (
     "agent",
     "logging",
     "runs",
+    "jobs",
     "web",
     "heartbeat",
     "phone",
@@ -581,6 +586,7 @@ PROJECT_KEYS = (
     "worktree_root",
     "base",
     "max_concurrency",
+    "protect_tests",
     "hooks",
     "script_timeout",
 )
@@ -595,7 +601,8 @@ SETTINGS_KEYS = {
     "logging": ("level", "max_bytes", "backups"),
     "runs": ("keep", "max_age_days"),
     "web": ("host", "port", "knowledge", "hosts"),
-    "heartbeat": ("enabled", "retention_days"),
+    "heartbeat": ("enabled", "retention_days", "thread_diagnostics"),
+    "jobs": ("mute_alerts",),
     "phone": ("enabled", "broker", "token", "callers", "summary", "workspace", "record"),
     "secrets": ("key_file",),
 }
@@ -1031,6 +1038,9 @@ def _project_workflow_options(
     entry: dict, stages: tuple[Stage, ...], where: str, problems: list[str]
 ) -> dict[str, Any]:
     extra: dict[str, Any] = {}
+    extra["protect_tests"] = entry.get("protect_tests", True)
+    if not isinstance(extra["protect_tests"], bool):
+        problems.append(f"{where}.protect_tests must be true or false")
     for option in ("worktree_root", "base"):
         value = entry.get(option)
         if value is not None and (not isinstance(value, str) or not value.strip()):
@@ -1287,7 +1297,13 @@ def _parse_heartbeat(raw: dict, problems: list[str]) -> HeartbeatConfig:
     if isinstance(retention, bool) or not isinstance(retention, int) or retention < 1:
         problems.append("heartbeat.retention_days must be a positive integer")
         retention = 30
-    return HeartbeatConfig(enabled=enabled, retention_days=retention)
+    diagnostics = raw.get("thread_diagnostics", True)
+    if not isinstance(diagnostics, bool):
+        problems.append("heartbeat.thread_diagnostics must be true or false")
+        diagnostics = True
+    return HeartbeatConfig(
+        enabled=enabled, retention_days=retention, thread_diagnostics=diagnostics
+    )
 
 
 _PHONE_NUMBER = re.compile(r"\+[1-9][0-9]{6,14}")  # E.164, as the phone network reports a caller
@@ -1482,6 +1498,14 @@ def parse_config(
             runs_raw, "max_age_days", DEFAULT_RUNS_MAX_AGE_DAYS, "runs", problems
         ),
     )
+    muted = _str_list(settings["jobs"].get("mute_alerts", []))
+    if (
+        muted is None
+        or any(name not in TRANSPORTS for name in muted)
+        or len(set(muted)) != len(muted)
+    ):
+        problems.append("jobs.mute_alerts must be a list of unique transport names")
+        muted = []
     web = _parse_web(web_raw, problems)
     heartbeat = _parse_heartbeat(settings["heartbeat"], problems)
     phone = _parse_phone(settings["phone"], raw.get("bindings"), problems)
@@ -1501,6 +1525,7 @@ def parse_config(
         agent_timeout=timeout,
         logging=logging_cfg,
         runs=runs,
+        muted_job_alerts=tuple(muted),
         web=web,
         projects=projects,
         heartbeat=heartbeat,

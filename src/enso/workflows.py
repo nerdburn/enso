@@ -73,7 +73,7 @@ RULE_PATTERNS = (
     "Cargo.toml",
     "Cargo.lock",
 )
-DEFAULT_PROTECT = (*RULE_PATTERNS, *(f"*/{p}" for p in RULE_PATTERNS), *TEST_PATTERNS)
+RULE_GLOBS = (*RULE_PATTERNS, *(f"*/{p}" for p in RULE_PATTERNS))
 
 
 @dataclass(frozen=True)
@@ -93,7 +93,11 @@ def _spec(task: tasks.Task) -> str:
 
 
 def _definition(project: ProjectConfig) -> dict[str, Any]:
-    return project.as_dict()
+    definition = project.as_dict()
+    if project.protect_tests:
+        # Preserve the digest of pre-policy approvals and in-flight work.
+        definition.pop("protect_tests")
+    return definition
 
 
 def _save(con: sqlite3.Connection, tx: dict[str, Any]) -> None:
@@ -1249,15 +1253,10 @@ def _protected_changes(cwd: Path, baseline: str, project: ProjectConfig) -> list
     explicit = tuple(p for stage in project.stages for c in stage.checks for p in c.protect)
     protected = []
     for status, name in zip(parts[::2], parts[1::2], strict=True):
-        if any(fnmatch.fnmatchcase(name, p) for p in explicit) or (
-            any(fnmatch.fnmatchcase(name, p) for p in DEFAULT_PROTECT)
-            and (
-                status != "A"
-                or any(
-                    fnmatch.fnmatchcase(name, p)
-                    for p in (*RULE_PATTERNS, *(f"*/{p}" for p in RULE_PATTERNS))
-                )
-            )
+        if any(fnmatch.fnmatchcase(name, p) for p in (*explicit, *RULE_GLOBS)) or (
+            project.protect_tests
+            and status != "A"
+            and any(fnmatch.fnmatchcase(name, p) for p in TEST_PATTERNS)
         ):
             protected.append(name)
     return sorted(protected)

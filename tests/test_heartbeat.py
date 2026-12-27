@@ -526,3 +526,23 @@ def test_shipped_definition_example_creates_a_paused_beat(config):
         assert beat["state"] == "paused" and beat["gate"] == "gate.sh"
         assert beat["directory"] == str(paths.workspace_heartbeat("default") / beat["ref"])
         assert beat_runs(paths, beat["ref"]) == []
+
+
+def test_muted_thread_diagnostics_do_not_starve_or_block_retention(config, definition, clock):
+    config = replace(config, heartbeat=replace(config.heartbeat, thread_diagnostics=False))
+    threaded = {
+        **definition,
+        "origin": {"transport": "slack", "channel": "C2", "thread_ts": "123.456"},
+    }
+    beat = active(config, threaded)
+    run = heartbeat.start_run(config, beat.ref)
+    heartbeat.finish_run(config, run.id, status="error", error="offline")
+    heartbeat.cancel(config, beat.ref)
+    expired = heartbeat.expire(config, active(config, threaded).ref)
+    assert heartbeat.pending_notices(config.paths, limit=1)[0].kind == "run_failed"
+    pending = heartbeat.pending_notices(config.paths, limit=1, thread_diagnostics=False)
+    assert [(n.kind, n.beat_id) for n in pending] == [("expired", expired.id)]
+    assert heartbeat.prune(config, now=clock + timedelta(days=40)) == {
+        expired.ref: "1 undelivered notification(s)"
+    }
+    assert heartbeat.get(config.paths, beat.ref) is None

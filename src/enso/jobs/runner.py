@@ -1240,6 +1240,9 @@ class JobRunner:
         if target is None:
             log.warning("alert not sent: no notify target is configured")
             return False
+        if target[0] in config.muted_job_alerts:
+            # Consume the transition so recovery does not retry a muted notification.
+            return True
         transport = self.transports.get(target[0])
         if transport is None:
             log.warning("alert not sent: the %s transport is not running", target[0])

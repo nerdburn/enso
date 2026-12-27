@@ -1174,12 +1174,23 @@ def resolve_action(
 
 
 def _pending_notices(
-    con: sqlite3.Connection, *, beat_id: int | None = None, limit: int = 100
+    con: sqlite3.Connection,
+    *,
+    thread_diagnostics: bool,
+    beat_id: int | None = None,
+    limit: int = 100,
 ) -> list[BeatEvent]:
     clauses = [
         f"e.kind IN ({','.join('?' for _ in NOTICE_KINDS)})",
         "COALESCE(json_extract(e.payload, '$.notify'), 1) != 0",
     ]
+    # Apply policy before LIMIT and retention checks so muted notices cannot
+    # starve later notices or keep a closed beat alive indefinitely.
+    if not thread_diagnostics:
+        clauses.append(
+            "(e.kind IN ('expired', 'one_shot_not_ready') "
+            "OR json_extract(b.definition, '$.notify_thread') IS NULL)"
+        )
     values: list[object] = list(NOTICE_KINDS)
     if beat_id is not None:
         clauses.append("e.beat_id = ?")
@@ -1190,20 +1201,26 @@ def _pending_notices(
         "AND json_extract(delivered.payload, '$.notice_id') = e.id)"
     )
     rows = con.execute(
-        f"SELECT e.* FROM _enso_beat_events e WHERE {' AND '.join(clauses)} ORDER BY e.id LIMIT ?",
+        f"SELECT e.* FROM _enso_beat_events e JOIN _enso_beats b ON b.id = e.beat_id "
+        f"WHERE {' AND '.join(clauses)} ORDER BY e.id LIMIT ?",
         (*values, limit),
     ).fetchall()
     return [_event(row) for row in rows]
 
 
-def pending_notices(paths: Paths, *, ref: str | None = None, limit: int = 100) -> list[BeatEvent]:
+def pending_notices(
+    paths: Paths, *, ref: str | None = None, limit: int = 100, thread_diagnostics: bool = True
+) -> list[BeatEvent]:
     """Transitions stay pending independently of gate/run state until delivery is recorded."""
     _limit(limit)
     with _reader(paths) as con:
         if con is None:
             return []
         return _pending_notices(
-            con, beat_id=parse_ref(ref) if ref is not None else None, limit=limit
+            con,
+            beat_id=parse_ref(ref) if ref is not None else None,
+            limit=limit,
+            thread_diagnostics=thread_diagnostics,
         )
 
 
@@ -1238,12 +1255,16 @@ def notice_outbox(paths: Paths, source: str) -> int | None:
         return row["id"] if row else None
 
 
-def _retained(con: sqlite3.Connection, beat: Beat) -> str | None:
+def _retained(con: sqlite3.Connection, beat: Beat, config: Config) -> str | None:
     """Evidence that must outlive retention: unreconciled actions and undelivered notices."""
     reasons = []
     if actions := _actions(con, beat, unresolved=True):
         reasons.append(f"{len(actions)} unresolved action(s)")
-    if beat.notify is not None and (notices := _pending_notices(con, beat_id=beat.id)):
+    if beat.notify is not None and (
+        notices := _pending_notices(
+            con, beat_id=beat.id, thread_diagnostics=config.heartbeat.thread_diagnostics
+        )
+    ):
         reasons.append(f"{len(notices)} undelivered notification(s)")
     return " and ".join(reasons) or None
 
@@ -1273,13 +1294,13 @@ def _remove(config: Config, number: int, cutoff: str) -> str | None:
         if row is None:
             return None  # another daemon finished first
         beat = _beat(row)
-        reason = _retained(con, beat)
+        reason = _retained(con, beat, config)
     if reason is None:
         reason = _remove_scripts(config.paths, beat)
     if reason is None:
         with db.transaction(config.paths) as con:
             # A receipt or notice recorded since the check above must survive the delete.
-            reason = _retained(con, _load(con, ref))
+            reason = _retained(con, _load(con, ref), config)
             if reason is None:
                 con.execute(
                     "DELETE FROM _enso_beats WHERE id = ? AND claim_run_id IS NULL "

@@ -318,7 +318,14 @@ Checks receive the submitted JSON in `ENSO_OUTPUT` and consumed IDs in `ENSO_INP
 
 Existing validation inputs (common test files and package/tool manifests) are protected: a
 candidate that edits or deletes them needs a person's approval before it lands. New tests
-are allowed, and check `protect` patterns add project-specific inputs. A project with an
+are allowed, and check `protect` patterns add project-specific inputs.
+
+A project owner can set `protect_tests: false` in the top level of `PROJECT.md` to
+allow edits and deletions of existing tests under normal review. The default is
+`true`. Explicit check protections and built-in rules for manifests and check
+configuration always apply. Required checks still run.
+
+A project with an
 integration stage checks once, when it lands work, counting only the candidate's own changes
 against the target; approving earlier, such as during QA, lets it land without stopping. A
 project without one checks at every checked stage. Unapproved changes block the task as

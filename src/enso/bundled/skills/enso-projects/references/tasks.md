@@ -46,9 +46,9 @@ as the person intends. It is refused inside a stage run: block your own task ins
 When a person answers a task notice, find its task reference, act, and reply in a line:
 
 - Answers a blocked task's question: `enso task resume REF --message "<the answer>"`.
-- Approves edited tests: read the test diff in the worktree first, then `enso workflow
+- Approves protected changes: read the diff in the worktree first, then `enso workflow
   approve-rules REF --message "<why it is sound>"`. A task blocked on it continues by itself.
-- QA passed: approve any edited tests first, then `enso task advance REF --message "QA passed" --approve DIGEST`, using the current input digest from `task show`.
+- QA passed: approve any protected changes first, then `enso task advance REF --message "QA passed" --approve DIGEST`, using the current input digest from `task show`.
 - QA found a problem: `enso task return REF --message "<what is wrong>"`.
 - Starts a parked task: `enso task advance REF --message "<the decision>"`.
 - Drops it: `enso task drop REF --message "<why>"`; if a run holds it, `enso task stop` first.

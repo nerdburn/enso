@@ -20,7 +20,8 @@ the `enso-jobs` agent prompt guidance: goals and completion criteria, not script
 
 Checks pass by command success, never by an agent's claim. Evidence is tied to the candidate,
 specification, and workflow; changes invalidate it. Use finite repair/return budgets. Edits
-to existing tests or check files need a person's approval before they land: read the diff,
+to existing tests require approval by default. Project owners can set `protect_tests: false`.
+Check configuration and explicitly protected files still need approval. Read the diff,
 then `enso workflow approve-rules REF --message "why it is sound"`, ideally during QA.
 Integration rebases, rechecks, and lands the recorded candidate; it never pushes or deploys.
 

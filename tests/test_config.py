@@ -45,6 +45,9 @@ def _set(raw: dict, value: object, *path: str) -> dict:
 @pytest.mark.parametrize(
     ("mutate", "fragment"),
     [
+        (lambda r: _set(r, ["unknown"], "jobs", "mute_alerts"), "jobs.mute_alerts"),
+        (lambda r: _set(r, ["slack", "slack"], "jobs", "mute_alerts"), "jobs.mute_alerts"),
+        (lambda r: _set(r, 0, "heartbeat", "thread_diagnostics"), "heartbeat.thread_diagnostics"),
         (lambda r: _set(r, 3, "version"), "version must be 2"),
         (lambda r: _without(r, "defaults"), "defaults must be an object"),
         (lambda r: _without(r, "defaults", "effort"), "defaults.effort is required"),

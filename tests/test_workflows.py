@@ -1036,3 +1036,36 @@ async def test_git_candidate_changed_after_human_approval_cannot_land(
     result = await workflows.evaluate(enso_home, config, task.ref, "r2", {})
     assert result.status == "failed" and "changed after human approval" in result.feedback
     assert not (repo / "unreviewed.txt").exists()
+
+
+@pytest.mark.parametrize(
+    ("filename", "patterns", "accepted"),
+    [
+        ("test_health.py", [], True),
+        ("test_health.py", ["test_*.py"], False),
+        ("pyproject.toml", [], False),
+    ],
+)
+async def test_project_test_policy_respects_required_inputs(
+    enso_home, project_config, repo, filename, patterns, accepted
+):
+    commit_file(repo, filename, "original\n", "test: original")
+    edit_project(
+        enso_home,
+        repo=str(repo),
+        protect_tests=False,
+        stages=[
+            {"name": "work", "checks": [{"name": "test", "command": "true", "protect": patterns}]},
+            "review",
+        ],
+    )
+    config = load_config(enso_home)
+    task = held(enso_home, config)
+    cwd = worktrees.worktree_path(enso_home, config.projects["EN"], task.ref)
+    commit_file(cwd, filename, "changed\n", "test: edit")
+    submit(enso_home, config, task.ref)
+    result = await workflows.evaluate(enso_home, config, task.ref, "r1", dict(os.environ))
+    if accepted:
+        assert result.status == "accepted", result.feedback
+    else:
+        assert result.status == "failed" and "approve-rules" in result.feedback

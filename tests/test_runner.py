@@ -1212,3 +1212,22 @@ async def test_same_named_jobs_have_independent_execution_and_history(
     finally:
         held.close()
     assert JobRunner(fake_config).recover() == 1
+
+
+async def test_muted_job_alert_keeps_history_and_consumes_recovery(
+    enso_home, fake_config, transport
+):
+    config, errors, _ = parse_config(
+        {**fake_config.raw, "jobs": {"mute_alerts": ["slack"]}}, enso_home
+    )
+    assert config, errors
+    runner = JobRunner(config, {"slack": transport})
+    nightly = job(enso_home, config, script="exit 2", prerun="prerun.sh")
+    result = await runner.run(nightly, trigger="schedule", config=config)
+    assert result.status == "gate_error"
+    assert runs.get(enso_home, result.run_id).status == "gate_error"
+    (nightly.job_dir / "prerun.sh").write_text("exit 1")
+    await runner.run(nightly, trigger="schedule", config=config)
+    assert db.job_state(enso_home, nightly.ref).failure_fingerprint is None
+    assert transport.sent == []
+    assert not messages.list_messages(enso_home, 1)

@@ -601,6 +601,13 @@ such as February 31 are rejected. An invalid schedule affects only its own job.
 ## Alerts
 
 The runner sends alerts for scheduled and ready-triggered runs; a manual run never alerts.
+To keep runner alerts in history for selected transports, set `jobs.mute_alerts`
+in the home configuration to a list of distinct transport names, for example
+`["slack"]`. The default is an empty list. The rule applies to both job-specific
+and default destinations. It consumes failure and recovery transitions without
+sending a message or recording an outbox delivery. Scripts, agents and lifecycle
+hooks still control their own messages.
+
 A successful or quiet run can still send a gate recovery notice. A failed postrun makes
 the run a failure. Prompts and scripts can send messages themselves with
 `enso message send`, including during manual runs.

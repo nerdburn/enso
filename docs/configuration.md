@@ -213,7 +213,8 @@ which accepts strict JSON.
   "agent":   { "timeout": 3600 },           // seconds per interactive turn
   "logging": { "level": "INFO", "max_bytes": 10485760, "backups": 5 },
   "runs":    { "keep": 500, "max_age_days": 30 },
-  "heartbeat": { "enabled": true, "retention_days": 30 },
+  "jobs":    { "mute_alerts": [] },
+  "heartbeat": { "enabled": true, "retention_days": 30, "thread_diagnostics": true },
   "phone":   { "enabled": false },         // optional; see Phone below
   "web":     { "host": "127.0.0.1", "port": 8787, "hosts": [],
                  "knowledge": { "recent_limit": 5, "page_size": 50 } }
@@ -532,7 +533,15 @@ It defaults to empty and is read when the viewer starts. Requests for any other 
 refused; [Access](web.md#access) explains why. A missing or invalid config serves only
 `localhost`, address literals, and the bind host.
 
+## Job alerts
+
+`jobs.mute_alerts` defaults to `[]`. Use [job alerts](jobs.md#alerts) to choose
+which transports keep scheduled failures and recoveries in history only.
+
 ## Heartbeat
+
+`heartbeat.thread_diagnostics` defaults to `true`. Set it to `false` to withhold
+automatic failure and recovery notices in threads.
 
 `heartbeat.enabled` defaults to `true`; setting it to `false` stops beat execution and keeps
 saved records. `heartbeat.retention_days` is a positive integer, defaulting to `30`, for
