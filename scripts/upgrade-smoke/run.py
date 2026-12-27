@@ -299,8 +299,8 @@ class Instance:
             SMOKE_SUPERVISOR_SOCKET=str(self.root / "supervisor.sock"),
             PATH=f"{self.bin}:/usr/local/bin:/usr/bin:/bin",
         )
-        for name in () if real_systemd else ("systemctl", "systemd-run"):
-            tool = self.bin / name
+        for tool_name in () if real_systemd else ("systemctl", "systemd-run"):
+            tool = self.bin / tool_name
             shutil.copy2(FIXTURES / "supervisor.py", tool)
             tool.chmod(0o755)
         provider = self.bin / "claude"
@@ -369,6 +369,8 @@ class Instance:
         workflow.write_text(json.dumps({"name": "user workflow", "format": revision}) + "\n")
         (self.home / "workspaces/default/keep.txt").write_text("user-authored content\n")
         (self.root / "provider-session.json").write_text('{"test-session":"preserve"}\n')
+        if name == "success_and_repeated_cleanup":
+            self.install_extension()
         self.cli("service", "install")
         unit = self.root / ".config/systemd/user/enso.service"
         # The normal installer adds conventional PATH entries. Exercise an operator's
@@ -414,6 +416,51 @@ class Instance:
                 )
         self.initial_revision = revision
         self.before = self.snapshot()
+
+    def install_extension(self):
+        source = self.root / "review"
+        skill = source / "skills/review/SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text("Review instructions.\n")
+        manifest = {
+            "version": 1,
+            "name": "review",
+            "requires": ["0.2.0", "0.2.1", "0.2.2", "0.2.3"],
+            "workspace": "default",
+            "hooks": [
+                {
+                    "event": "before-merge",
+                    "command": "guard",
+                    "required": True,
+                    "reason": "approval required",
+                }
+            ],
+            "services": {"watch": "watch"},
+        }
+        (source / "extension.json").write_text(json.dumps(manifest))
+        for command, body in (("guard", "cat >/dev/null; exit 3"), ("watch", "exec sleep 600")):
+            path = source / command
+            path.write_text("#!/bin/sh\n" + body + "\n")
+            path.chmod(0o700)
+        self.cli("extension", "install", str(source))
+        self.receipt = digest(self.home / "runtime/extensions.json")
+
+    def assert_extension(self):
+        assert digest(self.home / "runtime/extensions.json") == self.receipt
+        code, state = self.cli("extension", "status", "--json")
+        assert code == 0 and state["extensions"][0]["services"] == {"watch": "running"}, state
+        code, result = self.cli(
+            "extension",
+            "emit",
+            "before-merge",
+            "--project",
+            "EN",
+            "--stage",
+            "integrate",
+            "--json",
+            check=False,
+        )
+        assert code and "approval required" in json.dumps(result), result
 
     def url(self, name):
         return f"{self.feed.base}/{name}/release.json"
@@ -589,6 +636,7 @@ class Instance:
 
 
 def success(instance):
+    instance.assert_extension()
     original = instance.health("0.2.0")["pid"]
     viewer = instance.viewer_health()["pid"]
     instance.apply("good")
@@ -597,6 +645,7 @@ def success(instance):
     assert instance.health("0.2.1")["pid"] != original
     assert instance.viewer_health()["pid"] != viewer
     instance.assert_preserved(revision=1)
+    instance.assert_extension()
     reply = socket_call(instance.home / "smoke-transport.sock", {"action": "turn", "text": "hello"})
     assert any("hello" in message for message in reply["messages"]), reply
     instance.assert_cleaned()
@@ -606,6 +655,7 @@ def success(instance):
         assert status["operation"]["status"] == "succeeded", status
         instance.health(version)
         instance.assert_preserved(revision=2)
+        instance.assert_extension()
         instance.assert_cleaned()
 
 

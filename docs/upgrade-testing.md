@@ -35,6 +35,8 @@ The cases check:
 - a fresh latest install uses the latest schema and layout without replaying migrations;
 - a successful upgrade changes the running process and version, adds/defaults/backfills/drops
   database fields, moves and reformats workflow files, preserves user data, and answers a turn;
+- a workspace skill, required merge refusal and supervised extension service survive
+  three consecutive managed updates with the same installation receipt;
 - skipped releases run every pending migration in order;
 - repeated upgrades retain only the latest operation and at most two runtimes, remove rollback
   copies and failed candidates, and work with uv absent from the service's PATH;
