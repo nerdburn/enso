@@ -40,10 +40,10 @@ def inspect(source: Path, as_json: bool = JSON_FLAG) -> None:
 
 
 @extension_app.command()
-def install(source: Path, as_json: bool = JSON_FLAG) -> None:
+def install(source: Path, expect_digest: str | None = None, as_json: bool = JSON_FLAG) -> None:
     """Install a reviewed directory with the receiver stopped."""
     try:
-        name = extensions.install(Paths.from_env(), source)
+        name = extensions.install(Paths.from_env(), source, expect_digest=expect_digest)
     except (*extensions.ERRORS, PairingError) as exc:
         fail([str(exc)], as_json=as_json)
     _show({"installed": name}, as_json)

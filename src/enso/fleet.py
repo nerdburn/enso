@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import contextlib
+import io
 import json
 import os
 import re
 import shlex
 import subprocess
+import tarfile
 import tempfile
 import uuid
 from collections.abc import Iterator
@@ -15,7 +17,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from . import locks, maintenance
+from . import extensions, locks, maintenance
 
 NAME = re.compile(r"[a-z][a-z0-9-]{0,47}")
 SSH = re.compile(r"(?:[A-Za-z0-9_][A-Za-z0-9_.-]*@)?[A-Za-z0-9][A-Za-z0-9.-]*")
@@ -148,6 +150,7 @@ def health(a: Agent) -> dict[str, Any]:
         "ready": live and bool(daemon.get("ready")),
         "active": daemon.get("active") if live else None,
         "healthy": report.get("ok") is True,
+        "extensions": sections.get("extensions", {}).get("details", {}).get("extensions", []),
         "workspaces": sorted(sections.get("workspaces", {}).get("details", {})),
     }
 
@@ -223,6 +226,107 @@ def setup_step(a: Agent) -> str:
     return f"ssh -t {a.host} '~/.local/bin/enso setup'"
 
 
+def selected(a: Agent) -> dict[str, extensions.Package]:
+    """Read only the reviewed packages explicitly assigned to this installation."""
+    path = directory() / "agents" / f"{a.name}.json"
+    if not os.path.lexists(path):
+        return {}
+    try:
+        config = maintenance.read_json(path)
+        names = config.get("extensions", [])
+        if (
+            type(config.get("version")) is not int
+            or config["version"] != 1
+            or config.keys() - {"version", "extensions"}
+            or not isinstance(names, list)
+            or not all(isinstance(name, str) and NAME.fullmatch(name) for name in names)
+            or len(names) != len(set(names))
+        ):
+            raise ValueError("expected version 1 and distinct extension names")
+        packages = {}
+        for name in names:
+            package = extensions.inspect(directory() / "extensions" / name)
+            if package.name != name:
+                raise ValueError("extension folder and manifest name differ")
+            packages[name] = package
+        return packages
+    except extensions.ERRORS as exc:
+        raise ValueError(f"invalid fleet extensions for {a.name}: {exc}") from exc
+
+
+def extension_checks(a: Agent, report: dict[str, Any]) -> dict[str, dict[str, str]]:
+    try:
+        packages = selected(a)
+    except ValueError as exc:
+        return {"Extensions": {"state": "error", "detail": str(exc)}}
+    installed = {row["name"]: row for row in report.get("extensions", [])}
+    checks = {}
+    for name in sorted(packages.keys() | installed.keys()):
+        row = installed.get(name)
+        if row is None:
+            status, detail = "pending", "not installed"
+        elif row.get("error"):
+            status, detail = "error", row["error"]
+        elif name not in packages:
+            status, detail = "off", "installed outside fleet settings"
+        elif row.get("digest") != packages[name].digest:
+            status, detail = "error", "installed files differ from operator source"
+        else:
+            status, detail = "ready", "source matches and services are healthy"
+        checks[f"Extension {name}"] = {"state": status, "detail": detail}
+    return checks
+
+
+def transfer(a: Agent, package: extensions.Package) -> None:
+    """Stream one validated tree to an owned installation, never a preset or enrollment."""
+    if not a.identity or a.host == "local":
+        raise ValueError("only fleet-created remote homes can receive extensions")
+    verify_owner(a)
+    payload = io.BytesIO()
+    with tarfile.open(fileobj=payload, mode="w", dereference=True) as archive:
+        for path in sorted(package.root.rglob("*")):
+            name = path.relative_to(package.root).as_posix()
+            if path.is_symlink() or not (path.is_file() or path.is_dir()):
+                raise ValueError("extension changed before transfer")
+            archive.add(path, arcname=name, recursive=False)
+    if extensions.inspect(package.root).digest != package.digest:
+        raise ValueError("extension changed before transfer")
+    script = f"""
+set -eu
+umask 077
+export ENSO_HOME="$HOME/{a.home}"
+test "$(cat "$HOME/.local/state/enso-fleet/owner")" = {a.identity}
+dir=$(mktemp -d)
+trap 'rm -rf "$dir"' EXIT
+tar -xf - -C "$dir"
+"$HOME/.local/bin/enso" extension install "$dir" --expect-digest {package.digest} --json
+"""
+    result = subprocess.run(
+        [*ssh(a.host), shlex.join(["sh", "-c", script])],
+        input=payload.getvalue(),
+        capture_output=True,
+        timeout=120,
+    )
+    if result.returncode or json.loads(result.stdout).get("installed") != package.name:
+        raise ValueError(f"could not install {package.name}; check receiver, version and workspace")
+
+
+def provision(a: Agent, packages: dict[str, extensions.Package], report: dict[str, Any]) -> None:
+    installed = {row["name"]: row for row in report.get("extensions", [])}
+    for name in packages.keys() & installed.keys():
+        row = installed[name]
+        if row.get("digest") != packages[name].digest or row.get("error") not in (
+            None,
+            "service stopped",
+        ):
+            raise ValueError(f"review drift before replacing extension {name}")
+    missing = [package for name, package in packages.items() if name not in installed]
+    if missing and report["running"]:
+        raise ValueError("drain and stop the receiver before installing extensions")
+    for package in missing:
+        transfer(a, package)
+
+
 def readiness(a: Agent, report: dict[str, Any]) -> dict[str, Any]:
     result = {**report, "state": state(a, report)}
     checks = {
@@ -250,6 +354,7 @@ def readiness(a: Agent, report: dict[str, Any]) -> dict[str, Any]:
                     checks[label] = row
         except (ValueError, OSError, subprocess.SubprocessError) as exc:
             checks["Preset"] = {"state": "error", "detail": str(exc)}
+    checks.update(extension_checks(a, report))
     result["checks"] = checks
     if (
         any(row["state"] in {"error", "pending"} for row in checks.values())
@@ -327,6 +432,9 @@ def run_preset(a: Agent, agents: dict[str, Agent]) -> None:
 
 
 def create(a: Agent, *, reconfigure: bool = False) -> dict[str, Any]:
+    packages = selected(a)
+    if reconfigure and not a.preset and not packages:
+        raise ValueError("--reconfigure requires --preset or assigned extensions")
     with editing() as agents:
         existing = agents.get(a.name)
         if existing:
@@ -367,7 +475,10 @@ def create(a: Agent, *, reconfigure: bool = False) -> dict[str, Any]:
                 "next": setup_step(a),
             }
         report = health(a)
-        if a.phase != "ready" and report["configured"] and not report["running"]:
+        configuring = a.phase != "ready" or reconfigure
+        if configuring and packages and report["configured"]:
+            provision(a, packages, report)
+        if configuring and report["configured"] and not report["running"]:
             remote(
                 a, "enso service start" if report["service_installed"] else "enso service install"
             )

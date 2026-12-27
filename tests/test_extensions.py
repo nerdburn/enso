@@ -229,3 +229,9 @@ def test_explicit_health_check_and_malformed_event(enso_home, tmp_path):
         )[0]
         == 1
     )
+
+
+def test_transfer_digest_mismatch_leaves_no_install(enso_home, tmp_path):
+    source = bundle(tmp_path)
+    assert cli("install", source, "--expect-digest", "0" * 64)[0] == 1
+    assert not (enso_home.extensions / "review").exists()

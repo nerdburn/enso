@@ -100,3 +100,36 @@ enso fleet create iris --provider exe.dev --preset coding --reconfigure
 
 This runs the preset on the enrolled installation and can change its services
 or jobs. Ordinary `status` only inspects them.
+
+## Assign extensions
+
+Under `~/.config/enso/fleet` (or `ENSO_FLEET_DIR`), keep a reviewed [extension](extensions.md)
+in `extensions/review/` and assign it in `agents/iris.json` with
+
+```json
+{"version": 1, "extensions": ["review"]}
+```
+
+The list defaults to empty. Use distinct folder names matching each manifest.
+An absent settings file selects nothing. The only accepted keys are `version`
+(required, integer 1) and `extensions`. Keep credential values and unrelated
+files out of the folder. Fleet transfers the entire tree, including hidden
+files. Provision declared secrets on the target separately. Back up the
+private fleet directory along with your other operator settings.
+
+Fleet validates the selection before allocating a VM. Both operator and
+target must support the package. On a configured fleet-created target, create
+and explicit `--reconfigure` install missing assigned packages over SSH before
+starting the receiver. Presets that provision workspaces should leave the
+receiver stopped for installation. A running receiver must be drained and
+stopped by its operator before adding packages. Rerun the same command after
+an interruption. For an already ready installation use the original create
+command with `--reconfigure`. This can also rerun the selected preset.
+
+Status compares the installed digest to the local folder and reports doctor
+findings, including service failures. It never runs package check commands.
+Run `enso extension check NAME` on the target for an explicit health test.
+Unassigned installed packages show as off for fleet management. Changing a
+selection never removes packages or overwrites drift. Review and remove the
+old copy explicitly on the stopped target before installing a replacement.
+Enrolling with `fleet add` gives no installation authority.

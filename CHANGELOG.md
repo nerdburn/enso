@@ -11,7 +11,8 @@ All notable changes to Enso are documented here, following
   protections. Operators can mute runner alerts per transport and keep threaded
   heartbeat diagnostics in history. Existing installations keep their defaults.
 - Install private extensions with workflow hooks, supervised services and
-  workspace content. Inspect their files and service status with Enso doctor.
+  workspace content. Fleet can assign reviewed packages to new installations
+  and report changes to their files and services.
 
 ## [0.8.0] - 2026-12-26
 

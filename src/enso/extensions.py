@@ -301,9 +301,11 @@ def _write_instructions(
         undo.callback(maintenance.write_bytes, target, old, mode)
 
 
-def install(paths: Paths, source: Path) -> str:
+def install(paths: Paths, source: Path, *, expect_digest: str | None = None) -> str:
     """Publish a reviewed local directory under an exclusive receiver lock."""
     package = inspect(source)
+    if expect_digest is not None and package.digest != expect_digest:
+        raise ValueError("package digest differs from expected source")
     root = paths.extensions
     if root.resolve().is_relative_to(source.resolve()):
         raise ValueError("extension source must not contain the installation")

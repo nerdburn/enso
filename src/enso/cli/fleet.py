@@ -73,7 +73,7 @@ def create(
     provider: str | None = None,
     preset: str = "",
     reconfigure: bool = typer.Option(
-        False, help="Reapply the selected preset on its existing target."
+        False, help="Reapply the preset and install missing assigned extensions."
     ),
     as_json: bool = JSON_FLAG,
 ) -> None:
@@ -82,8 +82,6 @@ def create(
         if bool(ssh) == bool(provider) or ssh == "local":
             raise ValueError("choose one of --ssh HOST or --provider exe.dev")
         agent = fleet.Agent(name, ssh or f"{name}.exe.xyz", provider=provider or "", preset=preset)
-        if reconfigure and not preset:
-            raise ValueError("--reconfigure requires --preset")
         show(fleet.create(agent, reconfigure=reconfigure), as_json)
     except ERRORS as exc:
         error(exc, as_json)

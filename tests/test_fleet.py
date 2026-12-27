@@ -232,3 +232,97 @@ def test_preset_retry_replaces_stale_instruction_while_running(installation, mon
     monkeypatch.setattr(fleet.subprocess, "run", inspect_progress)
     fleet.run_preset(agent, {"iris": agent})
     assert not fleet.progress_path(agent).exists()
+
+
+def assignment(operator, name="review"):
+    from enso import __version__
+
+    path = operator / "agents/iris.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"version": 1, "extensions": [name]}))
+    package = operator / "extensions/review"
+    package.mkdir(parents=True)
+    (package / "extension.json").write_text(
+        json.dumps({"version": 1, "name": "review", "requires": [__version__], "check": "probe"})
+    )
+    program(package / "probe", 'touch "$HOME/should-not-run"')
+    return package
+
+
+def test_bad_extension_precedes_allocation(installation):
+    operator, home = installation
+    cli("init")
+    assignment(operator, "../review")
+    result = CliRunner().invoke(app, ["fleet", "create", "iris", "--provider", "exe.dev"])
+    assert result.exit_code == 1 and "invalid fleet extensions" in result.output
+    assert cli("list") == [] and not (home / "events").exists()
+
+
+def test_extension_transfer_and_explicit_resume(installation, monkeypatch):
+    import sys
+
+    from enso import fleet
+
+    operator, home = installation
+    cli("init")
+    args = ["create", "iris", "--ssh", "example"]
+    assert cli(*args)["state"] == "configure"
+    package = assignment(operator)
+    (home / ".enso/config.json").write_text("{}")
+    # Use the real receiver-side CLI for the transfer and status checks.
+    monkeypatch.setenv("EXT_TEST_CLI", str(Path(sys.executable).parent / "enso"))
+    program(
+        home / ".local/bin/enso",
+        """
+case "$1" in
+extension) exec "$EXT_TEST_CLI" "$@";;
+service) touch "$HOME/running";;
+*) exit 1;;
+esac
+""",
+    )
+
+    def report(a):
+        rows = json.loads(fleet.remote(a, "enso extension status --json"))["extensions"]
+        running = (home / "running").exists()
+        return dict(
+            extensions=rows,
+            running=running,
+            ready=running,
+            configured=True,
+            service_installed=True,
+            healthy=True,
+        )
+
+    monkeypatch.setattr(fleet, "health", report)
+    assert cli("status", "iris")[0]["checks"]["Extension review"]["state"] == "pending"
+    assert cli(*args)["checks"]["Extension review"]["state"] == "ready"
+    target = home / ".enso/extensions/review/probe"
+    assert target.read_bytes() == (package / "probe").read_bytes()
+    assert cli(*args, "--reconfigure")["state"] == "ready"
+    program(package / "probe", "exit 2")
+    assert cli("status", "iris")[0]["checks"]["Extension review"]["state"] == "error"
+    result = CliRunner().invoke(app, ["fleet", *args, "--reconfigure"])
+    assert result.exit_code == 1 and "review drift" in result.output
+    assert "exit 2" not in target.read_text()
+    assert not (home / "should-not-run").exists()
+
+
+def test_enrollment_and_live_receiver_prohibit_extension_copy(installation):
+    from enso import fleet
+
+    operator, home = installation
+    assignment(operator)
+    agent = fleet.Agent("iris", "example")
+    packages = fleet.selected(agent)
+    with pytest.raises(ValueError, match="fleet-created"):
+        fleet.transfer(agent, packages["review"])
+    agent.identity = "a" * 32
+    with pytest.raises(ValueError, match="stop the receiver"):
+        fleet.provision(agent, packages, {"running": True})
+    marker = home / ".local/state/enso-fleet/owner"
+    marker.parent.mkdir(parents=True)
+    marker.write_text("b" * 32)
+    with pytest.raises(ValueError, match="identity"):
+        fleet.transfer(agent, packages["review"])
+    assert not (home / ".enso").exists()
