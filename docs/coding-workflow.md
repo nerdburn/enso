@@ -43,6 +43,32 @@ still apply. Native `jobs.mute_alerts` defaults to an empty list and
 `heartbeat.thread_diagnostics` defaults to true. See [native settings](configuration.md)
 before retiring local startup overrides.
 
+## Coding preset readiness
+
+The companion coding preset reads these operator settings for
+`enso fleet status NAME`. Each setting can override a shared default.
+They select evidence for readiness. They do not provision a database,
+grant access, register a workflow or change which pull requests may merge.
+
+| Setting | Values and default |
+| --- | --- |
+| `FLEET_GITHUB_USER` | Expected GitHub login for the publisher and full-access chat workspace. Default inputagents. |
+| `FLEET_VERCEL_USER`, `FLEET_VERCEL_PROJECT` | Expected CLI account and project. Use the operator account and an existing team/project, linked (default) to verify the checkout's current link or off when unused. |
+| `FLEET_NEON_ENV`, `FLEET_NEON_VARIABLE` | auto (default) checks development then preview for a readable, project-wide connection. Select development or preview and a variable name to narrow discovery. isolated checks the linked preview helper and private Neon manager's role privileges. It ignores the variable override. off means no Neon integration. |
+| `FLEET_CI_WORKFLOW` | auto (default) discovers a supported GitHub Actions workflow. Select a filename or enso to check the latest accepted Enso build against the current repository, base and required checks. |
+| `FLEET_MIGRATION_WORKFLOW` | auto (default) discovers migration steps in Actions. Accepts an explicit workflow filename, off for projects without migrations or a quoted `status:CONTEXT` for an enforced GitHub commit status. |
+
+For isolated previews the preset expects an executable project `preview-db`
+bound to the linked Vercel project and an owner-only manager URL under
+`~/.config/enso-agent/<checkout-name>-preview/manager-url`. The read-only
+probe checks the dedicated preview role without creating a database.
+
+Enso build evidence applies only to Enso-run work. The status option checks
+strict branch rules and the exact status on the merged PR head for the current
+base tip. Both require existing evidence. Neither starts a build, publishes
+a status or checks the current production database. Configure separate
+repository CI when changes outside Enso also need automated tests.
+
 ## Admission and goals
 
 | Private setting | Values and default |
