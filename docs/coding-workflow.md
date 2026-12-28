@@ -130,3 +130,65 @@ Test with a disposable ticket and repository before enabling new routing or
 worker permissions. For a read-only queue check, use `./lore-bridge.sh queue-preview`
 from the project with its workspace and home selected. A picker preview can
 invoke external ranking services. It does not claim or start work.
+
+## Multiple clients on one agent
+
+Use a [workspace](workspaces.md) per client, with one or more unique project
+keys inside it. An incoming Slack binding selects the workspace. The project's
+`WORKFLOW_CHANNEL` selects where questions and signoff go by default. Configure
+both directions. An agent can serve several channels with its existing Slack
+connection. Each channel must be reachable by that bot.
+
+| Slack channel | Enso workspace | Projects | Lore board and queue labels |
+| --- | --- | --- | --- |
+| Client A | studio | STWEB and STAPI | studio with up-next-web and up-next-api |
+| Client B | garden | GDWEB and GDAPI | garden with up-next-web and up-next-api |
+
+Use this arrangement when everyone with access can share the
+[installation trust model](concepts.md#installation-trust-model).
+Workspaces separate context and job ownership. The daemon, credentials and
+machine are shared. Use separate installations and scoped credentials when
+clients require isolation.
+
+1. Create the workspaces on the VM. Verify channel membership and provider
+   permissions before granting access. Replace the example channel IDs.
+
+   ```sh
+   enso workspace create studio
+   enso workspace create garden
+   enso config set bindings.slack:C11111111 studio
+   enso config set bindings.slack:C22222222 garden
+   enso workspace list
+   ```
+
+2. Render each repository with its own private project configuration. Set
+   `CHANNEL_WORKSPACE`, `LORE_CONTEXT`, `LORE_PROJECT`, `WORKFLOW_CHANNEL` and
+   `WORKFLOW_APPROVERS` for the client. Give each repository a distinct
+   `WORKFLOW_PROJECT`, checkout, `LORE_ASSIGNEE` and `LORE_QUEUE_LABEL`.
+   Project keys are unique across the installation. Queue labels can repeat on
+   different boards. Preserve the full list of remote jobs in `WORKER_JOBS`
+   when updating a shared worker launcher.
+3. On a shared board set `WORKFLOW_PICK_ROUTES` consistently for every
+   autonomous picker. For example, use
+   `{"web":{"assignee":"studio-web","about":"Browser UI"},"api":{"assignee":"studio-api","about":"Server API"},"both":"api"}`.
+   A labeled picker can only fill its own assignee's queue. Enabling web alone
+   leaves API work dependent on explicit queue entries. Each project needs
+   its own dispatch and stage jobs enabled to execute automatically.
+4. On the operator machine pin each project separately using the
+   [fleet commands](fleet.md#names-and-project-scope). One enrollment covers
+   all workspaces on the installation. Pinning never creates a project or a
+   Slack binding.
+
+   ```sh
+   enso fleet pin iris coding --workspace studio --project STWEB
+   enso fleet pin iris coding --workspace studio --project STAPI
+   enso fleet pin iris coding --workspace garden --project GDWEB
+   enso fleet pin iris coding --workspace garden --project GDAPI
+   enso fleet drift iris
+   enso fleet upgrade iris --project STWEB
+   ```
+
+5. Verify each binding, approval destination, checkout and queue separately.
+   Run `enso config check` on the VM and preview each queue from its own
+   project directory. A successful preview on one board says nothing about
+   access to another. Review and apply each project upgrade independently.
