@@ -134,3 +134,65 @@ Unassigned installed packages show as off for fleet management. Changing a
 selection never removes packages or overwrites drift. Review and remove the
 old copy explicitly on the stopped target before installing a replacement.
 Enrolling with `fleet add` gives no installation authority.
+
+## Versioned project workflows
+
+A fleet operator can pin one reviewed project workflow per installation.
+Enrollment alone manages no workflow files. The operator keeps private releases
+in `$ENSO_FLEET_DIR/workflows/releases/NAME/` (default
+`~/.config/enso/fleet/workflows/releases/NAME/`). Use a new name for every
+revision. Each folder contains top-level UTF-8 shell or Python scripts and a
+`manifest.json` with this shape. Substitute the reviewed script's actual
+lowercase SHA-256 hex digest.
+
+```json
+{"format": 1, "version": "coding-1", "enso": "0.9.0", "files": {"build.sh": "<sha256>"}}
+```
+
+The manifest lists 1–64 files totaling up to 2 MiB. Use basenames starting with
+a letter, digit or underscore, then letters, digits, underscores or hyphens
+and a `.sh` or `.py` suffix. Ship reviewed code only. Keep credentials, client
+data, local settings, task state and job definitions outside the package.
+A release cannot silently drop previously managed paths. The target needs
+Python 3.10 or newer, Bash and a healthy Enso installation at the exact
+declared version. The operator CLI supplies its own receiver over SSH.
+
+```sh
+enso fleet pin iris coding-1 --workspace team --project APP
+enso fleet drift iris --json
+enso fleet upgrade iris
+enso fleet upgrade iris --apply --adopt REVIEW_DIGEST
+enso fleet status iris
+enso fleet rollback iris
+enso fleet rollback iris --apply
+```
+
+Pinning records the destination, workspace, project and manifest digest locally
+in `workflows/iris.json`. It never runs the scripts. `drift` without a name
+checks the whole inventory. Unassigned installations stay unmanaged. For
+assigned agents, `status` includes a Workflow check and `drift` lists the
+installed and selected versions, file differences, local policy differences
+and a review digest. The operator must compare existing files before adoption.
+First installation and later unrecognized edits require the exact `review`
+value in `--adopt`. It binds the target, observed files and proposed release.
+For a normal subsequent upgrade, pin the next release, preview, then run
+`enso fleet upgrade iris --apply`. There is no implicit fleet-wide write.
+
+Workflow upgrades leave the Enso runtime, service, project definition, job
+definitions, environment, external integrations and worker launcher in place.
+Use the [runtime updater](install.md) separately when versions differ.
+The receiver watches PROJECT.md, workflow.env, lore_bridge.py and project-prefixed
+job definitions by hash. It writes only declared scripts under the project.
+Shell entry points receive mode 0700 and Python files and common.sh use 0600.
+Existing agent turns may finish. A running workspace command, active lifecycle
+hook or maintenance gate defers the change. Deploy between runs. The receiver
+uses a project lock and atomic per-file replacement, not a single filesystem
+transaction across the directory.
+
+Configuration and doctor checks run before and after changes. Failed installs
+restore the prior scripts. One private backup under
+`runtime/fleet-workflows/WORKSPACE/PROJECT/` supports rollback without the local
+release. A lost connection can leave a pending operation. Inspect drift, then
+use rollback to restore it. Newer edits prevent automatic replacement. Rollback
+does not undo tasks, deployments or settings, or change the operator's pin.
+An identical upgrade does no work and retains the previous backup.

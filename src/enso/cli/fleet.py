@@ -5,7 +5,7 @@ from typing import Any, NoReturn
 
 import typer
 
-from .. import fleet, maintenance
+from .. import fleet, fleet_workflow, maintenance
 from .common import JSON_FLAG, columns, echo_json, fail
 
 fleet_app = typer.Typer(
@@ -114,7 +114,25 @@ def status(name: str | None = typer.Argument(None), as_json: bool = JSON_FLAG) -
     rows = []
     for a in selected:
         try:
-            rows.append(fleet.status(a))
+            report = fleet.status(a)
+            if fleet_workflow.assignment(a).exists():
+                try:
+                    workflow = fleet_workflow.request(a, "drift")
+                    report["workflow"] = workflow
+                    installed = workflow["installed"] or "unmanaged"
+                    detail = f"{installed} → {workflow['desired']} ({workflow['state']})"
+                    ok = workflow["state"] == "current"
+                except ERRORS as exc:
+                    detail, ok = str(exc), False
+                report.setdefault("checks", {})["Workflow"] = {
+                    "state": "ready" if ok else "pending",
+                    "detail": detail,
+                }
+                if not ok and report["state"] == "ready":
+                    report.update(
+                        state="needs attention", next=f"Inspect enso fleet drift {a.name}"
+                    )
+            rows.append(report)
         except ERRORS as exc:
             rows.append(
                 {
@@ -160,5 +178,80 @@ def remove(name: str, as_json: bool = JSON_FLAG) -> None:
                 raise ValueError(f"unknown fleet agent: {name}")
             del agents[name]
         show({"removed": name}, as_json)
+    except ERRORS as exc:
+        error(exc, as_json)
+
+
+@fleet_app.command("drift")
+def drift(name: str | None = typer.Argument(None), as_json: bool = JSON_FLAG) -> None:
+    """Compare installed workflow scripts and local settings with their recorded versions."""
+    try:
+        agents = fleet.inventory()
+        selected = [agents[name]] if name else list(agents.values())
+    except ERRORS as exc:
+        error(exc, as_json)
+    rows = []
+    for agent in selected:
+        try:
+            if not fleet_workflow.assignment(agent).exists():
+                rows.append({"name": agent.name, "state": "unassigned"})
+            else:
+                rows.append(fleet_workflow.request(agent, "drift"))
+        except ERRORS as exc:
+            rows.append({"name": agent.name, "state": "unavailable", "error": str(exc)})
+    if as_json:
+        echo_json(rows)
+    else:
+        for row in rows:
+            show(row, False)
+
+
+def deploy(name: str, action: str, apply: bool, adopt: str, as_json: bool) -> None:
+    try:
+        if apply:
+            with fleet.editing() as agents:
+                result = fleet_workflow.request(agents[name], action, apply=True, adopt=adopt)
+        else:
+            result = fleet_workflow.request(fleet.inventory()[name], action)
+        show(result, as_json)
+    except ERRORS as exc:
+        error(exc, as_json)
+
+
+@fleet_app.command("upgrade")
+def upgrade(
+    name: str,
+    apply: bool = typer.Option(
+        False, "--apply", help="Install the assigned release after validation."
+    ),
+    adopt: str = typer.Option(
+        "", help="Exact digest from a reviewed first install or drift report."
+    ),
+    as_json: bool = JSON_FLAG,
+) -> None:
+    """Preview or apply one agent's pinned workflow on its compatible runtime."""
+    deploy(name, "upgrade", apply, adopt, as_json)
+
+
+@fleet_app.command("rollback")
+def rollback(
+    name: str, apply: bool = typer.Option(False, "--apply"), as_json: bool = JSON_FLAG
+) -> None:
+    """Preview or restore this agent's last workflow backup, including an interrupted upgrade."""
+    deploy(name, "rollback", apply, "", as_json)
+
+
+@fleet_app.command("pin")
+def pin(
+    name: str,
+    release: str,
+    workspace: str = typer.Option(...),
+    project: str = typer.Option(...),
+    as_json: bool = JSON_FLAG,
+) -> None:
+    """Pin a local workflow release for one enrolled project without deploying it."""
+    try:
+        with fleet.editing() as agents:
+            show(fleet_workflow.pin(agents[name], workspace, project, release), as_json)
     except ERRORS as exc:
         error(exc, as_json)
