@@ -16,12 +16,29 @@ def assignment(a: fleet.Agent) -> Path:
     return fleet.directory() / "workflows" / f"{a.name}.json"
 
 
-def settings(a: fleet.Agent) -> dict[str, str]:
+def assignments(a: fleet.Agent) -> dict[str, dict[str, str]]:
     """Bind local deployment authority to this particular inventory destination."""
     path = assignment(a)
     if path.is_symlink() or not path.is_file():
         raise ValueError(f"no workflow assignment for {a.name}")
-    doc = json.loads(path.read_bytes())
+    raw = json.loads(path.read_bytes())
+    # A single project keeps the original on-disk representation.
+    docs = raw["projects"] if isinstance(raw, dict) and set(raw) == {"projects"} else [raw]
+    if not isinstance(docs, list):
+        raise ValueError("invalid workflow assignment")
+    result = {}
+    for doc in docs:
+        validate(a, doc)
+        if doc["project"] in result:
+            raise ValueError("duplicate project key for installation")
+        result[doc["project"]] = doc
+    if not result:
+        raise ValueError("empty workflow assignment")
+    return result
+
+
+def validate(a: fleet.Agent, doc: dict[str, str]) -> None:
+    """A saved pin must still belong to this installation."""
     fields = {"host", "home", "workspace", "project", "release", "sha256"}
     if (
         not isinstance(doc, dict)
@@ -34,7 +51,18 @@ def settings(a: fleet.Agent) -> dict[str, str]:
     if not fleet.NAME.fullmatch(doc["release"]) or not re.fullmatch("[a-f0-9]{64}", doc["sha256"]):
         raise ValueError("invalid release name or digest")
     target.scope(doc["workspace"], doc["project"])
-    return doc
+
+
+def settings(a: fleet.Agent, project: str = "") -> dict[str, str]:
+    """Select exactly one target. Never guess on a shared installation."""
+    docs = assignments(a)
+    if project:
+        if project not in docs:
+            raise ValueError("unknown project, inspect fleet drift")
+        return docs[project]
+    if len(docs) != 1:
+        raise ValueError("multiple workflows, specify --project: " + ", ".join(docs))
+    return next(iter(docs.values()))
 
 
 def package(doc: dict[str, str]) -> dict[str, Any]:
@@ -71,11 +99,13 @@ def package(doc: dict[str, str]) -> dict[str, Any]:
     return {"version": data["version"], "enso": data["enso"], "scripts": scripts}
 
 
-def request(a: fleet.Agent, action: str, *, apply: bool = False, adopt: str = "") -> dict[str, Any]:
+def request(
+    a: fleet.Agent, action: str, *, project: str = "", apply: bool = False, adopt: str = ""
+) -> dict[str, Any]:
     """Run the same standard-library receiver on local and SSH homes."""
     if a.phase not in ("ready", "enrolled"):
         raise ValueError("finish agent setup first")
-    doc = settings(a)
+    doc = settings(a, project)
     if a.identity:
         fleet.verify_owner(a)
     release = {} if action == "rollback" else package(doc)
@@ -100,7 +130,7 @@ def request(a: fleet.Agent, action: str, *, apply: bool = False, adopt: str = ""
     row = json.loads(result.stdout)
     if not isinstance(row, dict) or "error" in row:
         raise ValueError(row.get("error") if isinstance(row, dict) else "invalid workflow response")
-    return {"name": a.name, **row}
+    return {"name": a.name, "workspace": doc["workspace"], "project": doc["project"], **row}
 
 
 def pin(agent: fleet.Agent, workspace: str, project: str, release: str) -> dict[str, str]:
@@ -108,7 +138,17 @@ def pin(agent: fleet.Agent, workspace: str, project: str, release: str) -> dict[
     target.scope(workspace, project)
     if not fleet.NAME.fullmatch(release):
         raise ValueError("invalid workflow release name")
-    path = fleet.directory() / "workflows" / "releases" / release / "manifest.json"
+    root = fleet.directory() / "workflows"
+    alias = root / "aliases" / release
+    if alias.is_symlink() or (alias.exists() and (root / "releases" / release).exists()):
+        raise ValueError("unsafe or ambiguous release alias")
+    if alias.exists():
+        if not alias.is_file() or alias.stat().st_size > 128:
+            raise ValueError("invalid release alias")
+        release = alias.read_text().strip()
+        if not fleet.NAME.fullmatch(release):
+            raise ValueError("invalid release alias")
+    path = root / "releases" / release / "manifest.json"
     if path.is_symlink() or not path.is_file() or path.stat().st_size > 16384:
         raise ValueError("missing or unsafe release manifest")
     doc = dict(
@@ -120,11 +160,15 @@ def pin(agent: fleet.Agent, workspace: str, project: str, release: str) -> dict[
         sha256=target.digest(path.read_bytes()),
     )
     package(doc)
-    if assignment(agent).exists():
-        old = settings(agent)
+    docs = assignments(agent) if assignment(agent).exists() else {}
+    if project in docs:
+        old = docs[project]
         if (old["workspace"], old["project"]) != (workspace, project):
             raise ValueError("assignment is for another project")
         if old["release"] == release and old["sha256"] != doc["sha256"]:
             raise ValueError("release changed without a version bump")
-    fleet.maintenance.write_json(assignment(agent), doc)
+    docs[project] = doc
+    fleet.maintenance.write_json(
+        assignment(agent), doc if len(docs) == 1 else {"projects": list(docs.values())}
+    )
     return doc

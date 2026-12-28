@@ -1,0 +1,132 @@
+# Coding workflow settings
+
+The optional coding preset connects a Lore board to a Git checkout, stage jobs
+and Slack. Goals rank eligible work. Dispatch admits tickets. Enso owns the
+task, checks, approval and merge. An agent without a coding project can run
+the same Enso version without these tools.
+
+## Where to configure it
+
+| Location | What it controls |
+| --- | --- |
+| Operator fleet directory | [Release, alias, project pin, drift and rollback](fleet.md#versioned-project-workflows). A release ships reviewed scripts. |
+| Private agent configuration | The coding preset reads the settings below and renders the project, jobs and workflow.env. Keep this file out of Git. Use the project's own workspace and Enso home. |
+| Project directory | PROJECT.md controls workflow stages and checks. workflow.env supplies the scripts. A render can replace both, so keep overrides in the private source configuration. |
+| Enso configuration | Use [configuration commands](configuration.md) for native settings. The uppercase preset variables below belong to the coding integration and are not Enso config keys. |
+
+In the companion provisioning checkout, run `lib/workflow.sh <conf>` on
+the target to render a standard project. Inspect changes before rendering an
+existing project. Changed definitions can invalidate accepted evidence.
+A fresh render leaves jobs and the project disabled. A repeat render preserves
+activation. Fleet upgrade alone leaves settings, jobs, launchers, prompts
+and the separate Lore bridge in place. Check drift after a render. Use
+`enso config check` and `enso doctor --attention` in the intended home.
+
+## Project and checks
+
+| Private setting | Values and default |
+| --- | --- |
+| `ENSO_HOME`, `ENSO_BIN` | Home and launcher, normally `~/.enso` and `~/.local/bin/enso`. |
+| `AGENT_NAME`, `CHANNEL_WORKSPACE`, `LORE_CONTEXT` | Agent name, existing workspace and board context. Required for coding. |
+| `WORKFLOW_PROJECT`, `WORKFLOW_NAME` | A 2–10 character uppercase key beginning with a letter, followed by letters or digits. An unset key skips setup. Display name defaults to the title-cased key. |
+| `WORKFLOW_PROFILE_DIR` | Optional absolute directory of an adopted profile. Verify existing definitions against it instead of rendering. |
+| `WORKFLOW_REPO`, `WORKFLOW_REPO_DIR`, `WORKFLOW_BASE` | Required owner/repo, checkout (default ~/apps/repo), and PR target (origin default, then main). |
+| `WORKFLOW_AGENT`, `WORKFLOW_REVIEW_AGENT` | provider/model/effort. Default claude/opus/high with model and effort from `DEFAULT_MODEL` and `DEFAULT_EFFORT` when set. Review inherits the stage agent. |
+| `WORKFLOW_SETUP`, `WORKFLOW_CHECKS` | Setup defaults to `npm ci`. Checks use one `name: command` per line. Defaults are lint via `npm run lint` and tests via `npm test`. Remote build checks run in the sandbox. |
+| `WORKFLOW_CHECK_TIMEOUT`, `WORKFLOW_CI_WAIT` | Seconds per check (1200) and waiting for PR CI (2700). |
+| `WORKFLOW_QA_PLATFORM`, `WORKFLOW_QA_LOCAL` | Platform web (default) or ios. Local QA off (default) or fallback for an unusable preview. |
+| `WORKFLOW_SHARED_CI` | shadow observes common failures (default), on coordinates one repair, off skips. |
+
+In PROJECT.md, `protect_tests` defaults to true. False allows ordinary test
+changes through normal review. Required checks and explicitly protected paths
+still apply. Native `jobs.mute_alerts` defaults to an empty list and
+`heartbeat.thread_diagnostics` defaults to true. See [native settings](configuration.md)
+before retiring local startup overrides.
+
+## Admission and goals
+
+| Private setting | Values and default |
+| --- | --- |
+| `WORKFLOW_AUTO_PICKUP` | Preset activation. keep-dispatch (default) enables stages and retains dispatch, preserve retains activation, on enables admission after readiness checks, off disables admission while accepted work can finish. |
+| `WORKFLOW_PICK` | off (default) leaves selection to the queue. shadow suggests a candidate. on fills an empty eligible queue using current goals. Enabling stages alone never enables the picker. |
+| `LORE_PROJECT`, `LORE_ASSIGNEE`, `LORE_HOLDER` | Board defaults to the context without lore-, assignee to agent name and claim holder to enso: followed by the lowercased agent name. |
+| `LORE_QUEUE_LABEL` | Defaults to up-next, or up-next- plus the lowercased key with a sibling note. Explicit empty selects legacy assignment where supported. The committed queue takes precedence over goal picks. |
+| `WORKFLOW_SIBLING_NOTE`, `WORKFLOW_PICK_ROUTES` | Optional ownership guidance and JSON routing map. Each repository key maps to an object with assignee and about. An optional both key names the lead repository. |
+| `WORKFLOW_DISPATCH_SCHEDULE`, `LORE_MAX_NEW` | Dispatch and maintenance cron (every five minutes). New admissions per tick default to one. Zero pauses new admissions. |
+| `WORKFLOW_WIP_LIMIT`, `WORKFLOW_PICK_WAITING_MAX` | Active limit 3. Committed queues default to a limit of 3 waiting for signoff or human decisions. Technical failures do not count. Use a nonnegative integer or off for the waiting limit. Zero stops admission. |
+| `WORKFLOW_MAX_CONCURRENCY` | Simultaneous project stage runs, default 2. Separate from the number of tickets in flight. |
+| `WORKFLOW_MERGED_TICKETS` | on (fresh render default) closes eligible tickets merged outside the workflow. shadow reports candidates. off skips reconciliation. |
+| `LORE_BRIDGE_REF` | Revision for the standalone bridge, default 2cdb7a8. Committed queues use the matching installed Lore CLI and queue bridge. |
+
+Automatic closure checks the configured base for recently merged pull requests.
+A closing keyword with a ticket key or a matching branch name is strong
+evidence. A mention alone, a later revert or a subsequent reopening keeps
+the ticket open. Review tickets and this workflow's own claims follow their
+existing paths. From the project directory, preview without writing or
+sending notifications with the following Bash command.
+
+```bash
+( source ./workflow.env && MERGED_DRY=1 WORKFLOW_MERGED_TICKETS=on python3 merged_tickets.py )
+```
+
+When dispatch is disabled, the setting alone cannot schedule a check.
+For closure without new intake, create a [standalone command job](jobs.md#workflow)
+in the same workspace. Use the dispatch concurrency group, skip if busy and
+run twice an hour. Replace APP with the actual project key.
+
+```bash
+cd ../../projects/APP && source ./workflow.env && python3 merged_tickets.py
+```
+
+Disable this extra job when dispatch resumes. Verify the first run in job
+history and check fleet drift after changing job definitions.
+
+The renderer supplies `ENSO_PROJECT`, `LORE_STATUS_MAP`, `LORE_BIN` and
+`LORE_QUEUE_BRIDGE`. Advanced environment overrides for the scripts include
+`LORE_MAX_IN_FLIGHT` (Lore guard, 50), `WORKFLOW_PICK_SCREEN` (10 candidates),
+`WORKFLOW_MERGED_DAYS` (14 days) and `WORKFLOW_MERGED_EVERY` (1800 seconds).
+Use an exported environment for these overrides. Check the rendered environment
+before relying on them.
+
+## Questions and approvals
+
+| Private setting | Values and default |
+| --- | --- |
+| `WORKFLOW_CHANNEL`, `WORKFLOW_APPROVERS` | Required Slack project channel ID and space-separated member IDs. Default destination and mentions for project questions. |
+| `WORKFLOW_QUESTION_CHANNEL`, `WORKFLOW_QUESTION_MENTIONS` | Optional internal channel for PM, build and QA decisions. Mentions require a channel. Leaving mentions empty tags nobody there. Failed internal delivery never falls back to the project. |
+| `WORKFLOW_APPROVER_LABEL`, `WORKFLOW_DELEGATES` | Optional prompt labels and delegated approval instructions. Labels default to formatted approver mentions. |
+| `WORKFLOW_SIGNOFF_MODE` | material (default) asks about meaningful or uncertain impact. always asks on every passing change. off skips signoff. QA, required checks and explicit merge holds still apply. |
+| `WORKFLOW_SIGNOFF_CHANNEL`, `WORKFLOW_SIGNOFF_MENTIONS` | Override signoff destination and mentions. Defaults to the project channel and approvers. Mentioning someone alone grants no approval authority. |
+| `WORKFLOW_SOURCE_THREAD` | off (default) or on to reply in the ticket's original Slack thread when the destination channel matches. Internal and operator messages keep their separate routes. |
+
+Use Slack channel IDs starting with C or G and member IDs starting with U or W.
+The bot needs channel access and a binding for replies. Private configuration
+overrides project defaults for signoff mode, channel and mentions. An explicit
+project signoff approvers list replaces normal approvers and delegates for
+signoff and supplies default mentions. Operator-only blocks stay with the operator.
+
+```sh
+WORKFLOW_PICK=on
+WORKFLOW_QUESTION_CHANNEL=CINTERNAL
+WORKFLOW_QUESTION_MENTIONS="UONE UTWO"
+WORKFLOW_SIGNOFF_MODE=material
+```
+
+## Optional sandbox workers
+
+| Private setting | Values and default |
+| --- | --- |
+| `WORKER_JOBS` | Empty runs locally. List space-separated workspace:prefix-stage jobs for remote build, QA or review. The renderer derives `WORKFLOW_HEALTH_JOBS` from this list. |
+| `WORKER_SCOPE`, `WORKER_PROJECT` | Required Vercel team and sandbox project when using remote jobs. Provision worker credentials separately. |
+| `WORKFLOW_WORKER_HEALTH` | shadow observes access (default), on gates remote work on access, off skips. Requires matching worker support and maintenance. |
+| `WORKER_MAX`, `WORKER_PARALLEL` | VM limit 5 and per-stage parallelism 1. Positive integers. `WORKER_BUILD_PARALLEL`, `WORKER_REVIEW_PARALLEL` and `WORKER_QA_PARALLEL` override the stage value. Project and VM limits still apply. |
+| `WORKER_VCPUS`, `WORKER_QA_VCPUS`, `WORKER_REVIEW_VCPUS` | CPU counts. Build defaults to 4, QA inherits build, review defaults to 2. |
+| `WORKER_TIMEOUT`, `WORKER_QA_TIMEOUT`, `WORKER_REVIEW_TIMEOUT` | Sandbox durations. Defaults are 4h, 90m and 1h respectively. `WORKER_JOB_TIMEOUT` is the remote build run budget in seconds (10800). Account for each sandbox's own lifetime. |
+| `WORKER_PROGRESS_MINUTES` | Task progress interval, default 10 minutes. Zero disables notes. |
+| `WORKER_SETUP`, `WORKER_NODE_HEAP_MB` | Worker setup defaults to `npm ci --no-audit --no-fund`. Optional positive heap size in MB for build and check processes. |
+| `WORKER_SENDGRID_REPO` | Optional owner/repo allowed to use the configured mail integration during a build. Empty by default. |
+
+Test with a disposable ticket and repository before enabling new routing or
+worker permissions. For a read-only queue check, use `./lore-bridge.sh queue-preview`
+from the project with its workspace and home selected. A picker preview can
+invoke external ranking services. It does not claim or start work.

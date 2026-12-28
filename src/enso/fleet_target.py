@@ -271,6 +271,11 @@ class Install:
             or observe(self.folder) != target["policy"]
         ):
             raise ValueError("workflow changed during preflight")
+        # Accepting a reviewed settings change on the same release should
+        # retain the last script backup. Only the receipt needs to change.
+        if not changed and current and {**current, "policy": target["policy"]} == target:
+            write(self.receipt, json.dumps(target).encode())
+            return
         write(self.pending, data)
         try:
             for name in changed:
@@ -321,10 +326,9 @@ class Install:
         )
         if self.req["apply"]:
             if not self.record(self.pending):
-                if (
-                    self.record(self.receipt) != undo["target"]
-                    or inspect_files(self.folder, set(undo["live"])) != undo["target"]["files"]
-                ):
+                if {**self.record(self.receipt), "policy": undo["target"]["policy"]} != undo[
+                    "target"
+                ] or inspect_files(self.folder, set(undo["live"])) != undo["target"]["files"]:
                     raise ValueError("workflow changed since install, rollback refused")
                 idle(self.home, self.workspace)
                 os.replace(self.previous, self.pending)

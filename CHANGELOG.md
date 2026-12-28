@@ -8,7 +8,8 @@ All notable changes to Enso are documented here, following
 ### Added
 
 - Fleet operators can pin versioned project scripts, inspect drift, preview and apply
-  an upgrade, and restore the previous workflow on one agent.
+  an upgrade, and restore the previous workflow per project. Multiple projects
+  can share an agent. Optional release aliases resolve when pinned.
 
 ## [0.9.0] - 2026-12-27
 

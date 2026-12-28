@@ -137,7 +137,9 @@ Enrolling with `fleet add` gives no installation authority.
 
 ## Versioned project workflows
 
-A fleet operator can pin one reviewed project workflow per installation.
+A fleet operator can pin a reviewed release for each project. See the
+[coding workflow settings](coding-workflow.md) for queue selection, checks,
+workers, internal questions and signoff.
 Enrollment alone manages no workflow files. The operator keeps private releases
 in `$ENSO_FLEET_DIR/workflows/releases/NAME/` (default
 `~/.config/enso/fleet/workflows/releases/NAME/`). Use a new name for every
@@ -165,6 +167,31 @@ enso fleet upgrade iris --apply --adopt REVIEW_DIGEST
 enso fleet status iris
 enso fleet rollback iris
 enso fleet rollback iris --apply
+```
+
+### Names and project scope
+
+A release name such as `coding-1` identifies an immutable set of scripts.
+For a stable shortcut, put the exact release name on one line in
+`workflows/aliases/coding` under the operator fleet directory. Pass `coding`
+to `fleet pin` in place of `coding-1`. An alias cannot also be a release or
+point to another alias. Pin resolves it once. Moving the alias has no effect
+on existing pins until you explicitly pin again. Inspect the resolved name and
+digest before applying.
+
+Repeat `pin` with a different project key to add another project on the same
+agent. Project keys must be unique per installation. Each key stays bound
+to its original workspace. Drift returns a row per project. Status reports
+all projects in `workflows` and keeps `workflow` for a single project.
+For multiple projects specify `--project` on every upgrade or rollback.
+Each project has its own backup and each command changes only one project.
+
+```sh
+enso fleet pin iris coding --workspace team --project API
+enso fleet drift iris --json
+enso fleet upgrade iris --project API
+enso fleet upgrade iris --project API --apply --adopt REVIEW_DIGEST
+enso fleet rollback iris --project API
 ```
 
 Pinning records the destination, workspace, project and manifest digest locally
@@ -196,3 +223,7 @@ release. A lost connection can leave a pending operation. Inspect drift, then
 use rollback to restore it. Newer edits prevent automatic replacement. Rollback
 does not undo tasks, deployments or settings, or change the operator's pin.
 An identical upgrade does no work and retains the previous backup.
+After an intentional settings change, check that only the expected paths
+appear under `policy_changes`, review the actual settings and use
+`upgrade --apply --adopt REVIEW_DIGEST` for the agent. Re-adopting settings
+on an unchanged script release also preserves the last script backup.

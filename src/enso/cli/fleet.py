@@ -116,18 +116,26 @@ def status(name: str | None = typer.Argument(None), as_json: bool = JSON_FLAG) -
         try:
             report = fleet.status(a)
             if fleet_workflow.assignment(a).exists():
-                try:
-                    workflow = fleet_workflow.request(a, "drift")
-                    report["workflow"] = workflow
-                    installed = workflow["installed"] or "unmanaged"
-                    detail = f"{installed} → {workflow['desired']} ({workflow['state']})"
-                    ok = workflow["state"] == "current"
-                except ERRORS as exc:
-                    detail, ok = str(exc), False
-                report.setdefault("checks", {})["Workflow"] = {
-                    "state": "ready" if ok else "pending",
-                    "detail": detail,
-                }
+                workflows = inspect_workflows(a)
+                report["workflows"] = workflows
+                if len(workflows) == 1:
+                    report["workflow"] = workflows[0]
+                ok = all(row["state"] == "current" for row in workflows)
+                checks = report.setdefault("checks", {})
+                for row in workflows:
+                    label = "Workflow" if len(workflows) == 1 else f"Workflow {row['project']}"
+                    if label in checks:
+                        label += " scripts"
+                    installed = row.get("installed") or "unmanaged"
+                    detail = (
+                        row["error"]
+                        if "error" in row
+                        else f"{installed} → {row['desired']} ({row['state']})"
+                    )
+                    checks[label] = {
+                        "state": "ready" if row["state"] == "current" else "pending",
+                        "detail": detail,
+                    }
                 if not ok and report["state"] == "ready":
                     report.update(
                         state="needs attention", next=f"Inspect enso fleet drift {a.name}"
@@ -182,6 +190,21 @@ def remove(name: str, as_json: bool = JSON_FLAG) -> None:
         error(exc, as_json)
 
 
+def inspect_workflows(agent: fleet.Agent) -> list[dict[str, Any]]:
+    """Keep other projects visible if one assignment cannot be inspected."""
+    try:
+        projects = fleet_workflow.assignments(agent)
+    except ERRORS as exc:
+        return [dict(name=agent.name, state="unavailable", error=str(exc))]
+    rows = []
+    for key in projects:
+        try:
+            rows.append(fleet_workflow.request(agent, "drift", project=key))
+        except ERRORS as exc:
+            rows.append(dict(name=agent.name, project=key, state="unavailable", error=str(exc)))
+    return rows
+
+
 @fleet_app.command("drift")
 def drift(name: str | None = typer.Argument(None), as_json: bool = JSON_FLAG) -> None:
     """Compare installed workflow scripts and local settings with their recorded versions."""
@@ -196,7 +219,7 @@ def drift(name: str | None = typer.Argument(None), as_json: bool = JSON_FLAG) ->
             if not fleet_workflow.assignment(agent).exists():
                 rows.append({"name": agent.name, "state": "unassigned"})
             else:
-                rows.append(fleet_workflow.request(agent, "drift"))
+                rows.extend(inspect_workflows(agent))
         except ERRORS as exc:
             rows.append({"name": agent.name, "state": "unavailable", "error": str(exc)})
     if as_json:
@@ -206,13 +229,15 @@ def drift(name: str | None = typer.Argument(None), as_json: bool = JSON_FLAG) ->
             show(row, False)
 
 
-def deploy(name: str, action: str, apply: bool, adopt: str, as_json: bool) -> None:
+def deploy(name: str, project: str, action: str, apply: bool, adopt: str, as_json: bool) -> None:
     try:
         if apply:
             with fleet.editing() as agents:
-                result = fleet_workflow.request(agents[name], action, apply=True, adopt=adopt)
+                result = fleet_workflow.request(
+                    agents[name], action, project=project, apply=True, adopt=adopt
+                )
         else:
-            result = fleet_workflow.request(fleet.inventory()[name], action)
+            result = fleet_workflow.request(fleet.inventory()[name], action, project=project)
         show(result, as_json)
     except ERRORS as exc:
         error(exc, as_json)
@@ -221,6 +246,7 @@ def deploy(name: str, action: str, apply: bool, adopt: str, as_json: bool) -> No
 @fleet_app.command("upgrade")
 def upgrade(
     name: str,
+    project: str = typer.Option("", help="Required if the agent has several pinned projects."),
     apply: bool = typer.Option(
         False, "--apply", help="Install the assigned release after validation."
     ),
@@ -230,15 +256,18 @@ def upgrade(
     as_json: bool = JSON_FLAG,
 ) -> None:
     """Preview or apply one agent's pinned workflow on its compatible runtime."""
-    deploy(name, "upgrade", apply, adopt, as_json)
+    deploy(name, project, "upgrade", apply, adopt, as_json)
 
 
 @fleet_app.command("rollback")
 def rollback(
-    name: str, apply: bool = typer.Option(False, "--apply"), as_json: bool = JSON_FLAG
+    name: str,
+    project: str = typer.Option("", help="Required if the agent has several pinned projects."),
+    apply: bool = typer.Option(False, "--apply"),
+    as_json: bool = JSON_FLAG,
 ) -> None:
     """Preview or restore this agent's last workflow backup, including an interrupted upgrade."""
-    deploy(name, "rollback", apply, "", as_json)
+    deploy(name, project, "rollback", apply, "", as_json)
 
 
 @fleet_app.command("pin")

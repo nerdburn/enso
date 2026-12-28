@@ -158,3 +158,73 @@ def test_status_includes_workflow(project, monkeypatch):
     assert cli("status", "iris")[0]["checks"]["Workflow"]["state"] == "pending"
     install()
     assert cli("status", "iris")[0]["checks"]["Workflow"]["state"] == "ready"
+
+
+def test_shared_agent_scopes_upgrades_and_rollback(project, monkeypatch):
+    monkeypatch.setattr(fleet, "status", lambda a: {"name": a.name, "state": "ready"})
+    second = project.parent / "API"
+    second.mkdir()
+    (second / "PROJECT.md").write_text("local")
+    install()
+    cli("pin", "iris", "coding-1", "--workspace", "team", "--project", "API")
+    assert "--project" in cli("upgrade", "iris", "--apply", error=True)["error"]
+    assert "--project" in cli("rollback", "iris", "--apply", error=True)["error"]
+    cli("upgrade", "iris", "--project", "UNKNOWN", error=True)
+    cli("pin", "iris", "coding-1", "--workspace", "other", "--project", "APP", error=True)
+    rows = cli("drift", "iris")
+    assert [(r["project"], r["state"]) for r in rows] == [("APP", "current"), ("API", "unmanaged")]
+    cli("upgrade", "iris", "--project", "API", "--apply", "--adopt", rows[1]["review"])
+    assert (second / "go.sh").exists()
+    assert cli("status", "iris")[0]["checks"]["Workflow API"]["state"] == "ready"
+    cli("rollback", "iris", "--project", "API", "--apply")
+    assert not (second / "go.sh").exists()
+    assert (project / "go.sh").read_text() == "echo update"
+
+
+def test_alias_is_resolved_only_at_pin_time(project):
+    root = fleet.directory() / "workflows/aliases"
+    root.mkdir()
+    alias = root / "coding"
+    alias.write_text("coding-1\n")
+    assert pin("coding")["release"] == "coding-1"
+    release("coding-2", extra={"new.py": "pass"})
+    alias.write_text("coding-2")
+    assert cli("upgrade", "iris")["desired"] == "coding-1"
+    assert pin("coding")["release"] == "coding-2"
+    alias.write_text("../outside")
+    cli("pin", "iris", "coding", "--project", "APP", "--workspace", "team", error=True)
+    release("coding")
+    alias.write_text("coding-1")
+    cli("pin", "iris", "coding", "--project", "APP", "--workspace", "team", error=True)
+
+
+def test_preset_status_survives_script_checks(project, monkeypatch):
+    monkeypatch.setattr(
+        fleet,
+        "status",
+        lambda a: {
+            "name": a.name,
+            "state": "needs attention",
+            "checks": {"Workflow": {"state": "error", "detail": "preset failed"}},
+        },
+    )
+    install()
+    checks = cli("status", "iris")[0]["checks"]
+    assert checks["Workflow"]["state"] == "error"
+    assert checks["Workflow scripts"]["state"] == "ready"
+
+
+def test_adopting_policy_alone_preserves_script_rollback(project):
+    install()
+    env = project / "workflow.env"
+    env.write_text("WORKFLOW_MERGED_TICKETS=on")
+    plan = cli("upgrade", "iris")
+    assert plan["policy_changes"] == ["projects/APP/workflow.env"]
+    assert plan["changed"] == []
+    cli("upgrade", "iris", "--apply", error=True)
+    cli("upgrade", "iris", "--apply", "--adopt", plan["review"])
+    assert cli("upgrade", "iris")["state"] == "current"
+    assert cli("rollback", "iris")["changed"] == ["go.sh", "new.py"]
+    cli("rollback", "iris", "--apply")
+    assert (project / "go.sh").read_text() == "echo local"
+    assert env.read_text() == "WORKFLOW_MERGED_TICKETS=on"
