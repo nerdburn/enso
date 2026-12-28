@@ -58,16 +58,42 @@ grant access, register a workflow or change which pull requests may merge.
 | `FLEET_CI_WORKFLOW` | auto (default) discovers a supported GitHub Actions workflow. Select a filename or enso to check the latest accepted Enso build against the current repository, base and required checks. |
 | `FLEET_MIGRATION_WORKFLOW` | auto (default) discovers migration steps in Actions. Accepts an explicit workflow filename, off for projects without migrations or a quoted `status:CONTEXT` for an enforced GitHub commit status. |
 
-For isolated previews the preset expects an executable project `preview-db`
-bound to the linked Vercel project and an owner-only manager URL under
-`~/.config/enso-agent/<checkout-name>-preview/manager-url`. The read-only
-probe checks the dedicated preview role without creating a database.
+Actions discovery reads workflow files from the configured integration base.
+A separate production branch can keep its own release checks.
 
 Enso build evidence applies only to Enso-run work. The status option checks
 strict branch rules and the exact status on the merged PR head for the current
 base tip. Both require existing evidence. Neither starts a build, publishes
 a status or checks the current production database. Configure separate
 repository CI when changes outside Enso also need automated tests.
+
+## Preview databases
+
+In the companion coding preset, set `WORKFLOW_BASE=develop` for ticket PRs
+and keep production on a separate branch such as `main`. A release PR
+needs its own approval. Ticket merges never apply production migrations.
+
+| Private setting | Values and default |
+| --- | --- |
+| `WORKFLOW_PREVIEW_DB` | `off` (default) skips database management. `shared` uses existing preview infrastructure. `isolated` provisions one database and login per ticket and a separate integration database. |
+| `WORKFLOW_PREVIEW_PROFILE` | Required JSON object for isolated mode. Supply `repo`, `base`, Vercel `team` and `project` ID, branch `prefix` such as `agent/app`, private configuration `directory` name, dedicated Neon `host`, manager `role` and `setup` argument arrays. Optional `qa_email` and `qa_sql` create a synthetic login. Keep credentials out of the profile. |
+
+Use a dedicated preview endpoint with a private manager URL at
+`~/.config/enso-agent/<directory>/manager-url` (mode 600, directory 700).
+The role ending in `_preview_manager` needs database and role creation.
+Use `FLEET_NEON_ENV=isolated` for the read-only readiness probe.
+Do not enable isolated mode over a shared Vercel Preview `DATABASE_URL`.
+The provider currently supports a single Vercel project and variable.
+Multi-service apps need coordinated branch routing and data setup first.
+
+The shared `preview_db.py` runs on the orchestrator. The first setup command
+installs dependencies without credentials. The remaining commands migrate
+and seed the reviewed snapshot with only its preview database URL. Publish
+waits for a ready deployment on the same branch and commit. Install the
+matching worker launcher so sandbox QA receives its task's private
+`~/enso-preview.json`. The database URL stays out of this handoff. Maintenance
+refreshes the integration database and retries cleanup for merged tickets.
+A fleet script upgrade alone does not provision access or replace launchers.
 
 ## Admission and goals
 
