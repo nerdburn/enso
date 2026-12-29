@@ -5,6 +5,8 @@ All notable changes to Enso are documented here, following
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-28
+
 ### Added
 
 - Inspect project capacity and verify blocked prerequisites with `enso workflow queue`.
