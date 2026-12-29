@@ -5,6 +5,8 @@ All notable changes to Enso are documented here, following
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-29
+
 ### Fixed
 
 - Coding dispatch and maintenance now check capacity when writing a task, so
