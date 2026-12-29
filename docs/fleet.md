@@ -169,6 +169,23 @@ enso fleet rollback iris
 enso fleet rollback iris --apply
 ```
 
+### Preparing a queue adapter
+
+Run `enso fleet prepare-queue coding-2 --from coding-1 --json` to build a
+new local workflow from a reviewed release that includes `queue_health.py`.
+Provide an exact source directory name and a fresh destination name. Enso
+checks the manifest and script hashes, substitutes its bundled queue adapter,
+and writes a new manifest targeting the installed Enso version. Compare the
+returned digest and script changes before pinning. Keep the source for rollback.
+
+This works without a bootstrap checkout or Git. It contacts no VM and changes
+no aliases, assignments, jobs, worker manager or runtime. Use the intended
+released CLI to prepare deployment files. A development build may still report
+an earlier version. The target must supply the same adapter bytes through
+`enso workflow asset queue-adapter` as well as the required version.
+See [coding queue maintenance](coding-workflow.md#coding-queue-maintenance)
+for worker setup and required environment.
+
 ### Names and project scope
 
 A release name such as `coding-1` identifies an immutable set of scripts.

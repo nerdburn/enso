@@ -7,6 +7,9 @@ All notable changes to Enso are documented here, following
 
 ### Added
 
+- Inspect project capacity and verify blocked prerequisites with `enso workflow queue`.
+  Operators can prepare a private workflow using the bundled queue adapter and
+  export a sandbox CLI that validates route choices before recording a handoff.
 - Fleet operators can pin versioned project scripts, inspect drift, preview and apply
   an upgrade, and restore the previous workflow per project. Multiple projects
   can share an agent. Optional release aliases resolve when pinned.

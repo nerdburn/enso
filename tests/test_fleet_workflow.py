@@ -228,3 +228,53 @@ def test_adopting_policy_alone_preserves_script_rollback(project):
     cli("rollback", "iris", "--apply")
     assert (project / "go.sh").read_text() == "echo local"
     assert env.read_text() == "WORKFLOW_MERGED_TICKETS=on"
+
+
+def test_prepare_queue_uses_only_verified_local_scripts_and_never_changes_pins(project):
+    old = release("existing", extra={"queue_health.py": "# previous\n"})
+    (old / "private.env").write_text("never include")
+    before = fleet_workflow.assignments(fleet.inventory()["iris"])
+    result = cli("prepare-queue", "next", "--from", "existing")
+    assert fleet_workflow.assignments(fleet.inventory()["iris"]) == before
+    folder = old.parent / "next"
+    assert sorted(x.name for x in folder.iterdir()) == ["go.sh", "manifest.json", "queue_health.py"]
+    assert fleet_target.digest((folder / "manifest.json").read_bytes()) == result["sha256"]
+    assert (folder / "go.sh").read_bytes() == (old / "go.sh").read_bytes()
+    assert "enso-native-queue-v1" in (folder / "queue_health.py").read_text()
+    assert "new release" in cli("prepare-queue", "next", "--from", "existing", error=True)["error"]
+    (old / "go.sh").write_text("unexpected change")
+    cli("prepare-queue", "other", "--from", "existing", error=True)
+    assert not (old.parent / "other").exists()
+    cli("prepare-queue", "../escape", "--from", "existing", error=True)
+
+
+def test_matching_version_without_native_queue_support_is_incompatible(project):
+    release("native", extra={"queue_health.py": "# enso-native-queue-v1\n"})
+    pin("native")
+    assert cli("upgrade", "iris")["state"] == "incompatible"
+    cli("upgrade", "iris", "--apply", error=True)
+    assert not (project / "queue_health.py").exists()
+
+
+def test_native_adapter_install_and_revert_preserve_existing_workflow(project, tmp_path):
+    import shlex
+    import sys
+    from pathlib import Path
+
+    old = release("previous", extra={"queue_health.py": "# previous\n"})
+    pin("previous")
+    assert install()["state"] == "upgraded"
+    result = cli("prepare-queue", "next", "--from", "previous")
+    binary = tmp_path / ".local/bin/enso"
+    current = shlex.quote(str(Path(sys.executable).with_name("enso")))
+    binary.write_text(
+        binary.read_text()
+        .replace("echo enso 0.9.0", "echo enso " + result["enso"])
+        .replace("if grep", f'if [ "$1" = workflow ]; then exec {current} "$@"; fi\nif grep')
+    )
+    pin("next")
+    assert cli("upgrade", "iris", "--apply")["installed"] == "next"
+    assert "enso-native-queue-v1" in (project / "queue_health.py").read_text()
+    assert cli("rollback", "iris", "--apply")["installed"] == "previous"
+    assert (project / "queue_health.py").read_bytes() == (old / "queue_health.py").read_bytes()
+    assert (project / "workflow.env").read_text() == "PRIVATE=do-not-print"

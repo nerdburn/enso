@@ -1,0 +1,444 @@
+"""Project admission, bounded prerequisite probes and guarded queue recovery."""
+
+from __future__ import annotations
+
+import math
+import os
+import re
+import sqlite3
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from . import (
+    db,
+    locks,
+    maintenance,
+    recovery_probes,
+    runs,
+    tasks,
+    workflow_state,
+    workflows,
+    worktrees,
+)
+from .config import BUILTIN_STAGES, Config, Paths, ProjectConfig, load_config
+from .recovery_probes import Request
+
+_KINDS = {"sandbox-db", "worker-access", "lore", "document", "environment", "evidence"}
+_PREFIX = re.compile(r"^Operator(?: \(same as [A-Z][A-Z0-9]*-\d+\))?:\s*", re.I)
+_HOLD = re.compile(
+    r"\b(do not (?:resume|merge)|on hold|hold off|awaiting approval|"
+    r"needs? approval|permission to|approve (?:the|this)|product decision)\b"
+)
+_RECOVERED = "Verified recovery: "
+_REPAIR = "Automatic build repair: "
+
+
+def _legacy(text: str, stage: str | None) -> str:
+    """Compatibility with the coding preset's older untagged operator messages."""
+    if "?" in text:
+        return "human"
+    if re.search(r"\blore\b", text) and re.search(r"\btickets?\b|\baccess\b", text):
+        return "lore"
+    if "agent-docs" in text or "google doc" in text:
+        return "document"
+    if re.search(r"real[- ](?:member|model|data)|sample bios|live data", text):
+        return "evidence"
+    if stage == "qa" and re.search(
+        r"staging (?:qa )?(?:admin )?(?:login|password)|staging database|"
+        r"(?:migration|migrate).{0,100}(?:staging|test database)|/tmp/[^ ]+-qa/",
+        text,
+        re.S,
+    ):
+        return "sandbox-db"
+    if re.search(r"\b(?:staging|preview|sandbox)\b", text) and re.search(
+        r"\b(?:access|credentials?|password|login|logs|inbox|environment|migration)\b", text
+    ):
+        return "environment"
+    return "human"
+
+
+def classify(
+    project: ProjectConfig, task: tasks.Task, event: tasks.TaskEvent | None, *, coding: bool
+) -> str:
+    """Only the latest move by a worker can request a prerequisite check."""
+    if task.after_ref:
+        return "dependency"
+    if not event or event.to_stage != "blocked" or event.from_stage != task.previous_stage:
+        return "human"
+    block = event.payload.get("block")
+    if block in ("failure", "approval", "stopped"):
+        return str(block)
+    stage = project.stage(event.from_stage or "")
+    if (
+        block != "decision"
+        or event.payload.get("move") != "block"
+        or not stage
+        or stage.human
+        or stage.command
+        or stage.integrate
+        or not event.run_id
+        or not event.actor.startswith(f"job:{project.workspace}:")
+    ):
+        return "human"
+    message = event.message.strip()
+    if not _PREFIX.match(message):
+        return "human"
+    text = _PREFIX.sub("", message).lower()
+    if _HOLD.search(text):
+        return "human"
+    tag = re.match(r"\[([a-z-]+)\](?:\s|$)", text)
+    if tag:
+        return tag[1] if tag[1] in _KINDS else "human"
+    if coding and stage.name in {"qa", "review", "build"}:
+        return _legacy(text, stage.name)
+    return "human"
+
+
+def _latest(con: sqlite3.Connection, task: tasks.Task) -> tasks.TaskEvent | None:
+    row = con.execute(
+        "SELECT * FROM _enso_task_events WHERE task_id=? AND kind='moved' ORDER BY id DESC LIMIT 1",
+        (task.id,),
+    ).fetchone()
+    return tasks._event(row) if row else None
+
+
+def _available(con: sqlite3.Connection, request: Request) -> bool:
+    task = request.task
+    # interrupt() itself flags engine failures. Preserve an operator's later flag.
+    if task.attention and (
+        request.kind != "failure"
+        or con.execute(
+            "SELECT 1 FROM _enso_task_events WHERE task_id=? AND id>? AND kind='noted' "
+            "AND json_extract(payload, '$.attention')=1 LIMIT 1",
+            (task.id, request.event.id),
+        ).fetchone()
+    ):
+        return False
+    return not (
+        task.workflow_version != 2
+        or task.claim_run_id
+        or task.claim_actor
+        or task.after_ref
+        or tasks._pending(con, task.ref)
+        or con.execute(
+            "SELECT 1 FROM _enso_workflow_transactions WHERE task_ref=? "
+            "AND status IN ('working','submitted','checking','repairing')",
+            (task.ref,),
+        ).fetchone()
+    )
+
+
+def _timestamp(data: dict[str, Any], key: str) -> float:
+    value = data.get(key, 0)
+    if type(value) not in (int, float) or not 0 <= value < math.inf:
+        raise ValueError("invalid recovery timestamp")
+    return value
+
+
+def _counts(con: sqlite3.Connection, project: ProjectConfig) -> tuple[int, int]:
+    active = waiting = 0
+    for stage, amount in con.execute(
+        "SELECT stage,count(*) FROM _enso_tasks WHERE workspace=? AND project=? GROUP BY stage",
+        (project.workspace, project.key),
+    ):
+        if stage in project.human_stages or stage == "signoff":
+            waiting += amount
+        elif stage not in BUILTIN_STAGES:
+            active += amount
+    return active, waiting
+
+
+@dataclass(frozen=True)
+class Check:
+    request: Request
+    status: str
+    attempts: int = 0
+
+    def result(self) -> dict[str, Any]:
+        return dict(self.request.identifiers(), status=self.status, attempts=self.attempts)
+
+
+@dataclass(frozen=True)
+class Queue:
+    """One workspace/project and its operator-selected admission policy."""
+
+    paths: Paths
+    project: ProjectConfig
+    limit: int
+    coding: bool = False
+
+    @property
+    def root(self) -> Path:
+        return self.paths.runtime_dir / "queue-recovery" / self.project.workspace / self.project.key
+
+    def _check(self, con: sqlite3.Connection, request: Request) -> Check:
+        task, event, kind = request.task, request.event, request.kind
+        if kind not in _KINDS:
+            return Check(request, "blocked")
+        if not self.project.active or not _available(con, request):
+            return Check(request, "held")
+        state = maintenance.read_json(self.root / f"{event.id}.json")
+        attempts = state.get("attempts", 0)
+        if type(attempts) is not int or attempts < 0:
+            raise ValueError("invalid recovery attempts")
+        used = con.execute(
+            "SELECT 1 FROM _enso_task_events WHERE task_id=? AND kind='moved' "
+            "AND from_stage='blocked' AND to_stage=? AND message LIKE ? LIMIT 1",
+            (task.id, event.from_stage, _RECOVERED + kind + " %"),
+        ).fetchone()
+        if used or attempts >= 3:
+            status = "escalated"
+        elif not recovery_probes.adapter(self.paths, request, coding=self.coding) and not (
+            self.coding and recovery_probes.builtin(request)
+        ):
+            status = "needs-adapter"
+        elif time.time() < _timestamp(state, "next"):
+            status = "backoff"
+        else:
+            status = "eligible"
+        return Check(request, status, attempts)
+
+    def _read(self) -> tuple[int, int, list[Check]]:
+        project = self.project
+        checks = []
+        with db.reader(self.paths) as con:
+            con.execute("BEGIN")
+            active, waiting = _counts(con, project)
+            rows = con.execute(
+                "SELECT * FROM _enso_tasks WHERE project=? AND workspace=? "
+                "AND stage='blocked' ORDER BY id",
+                (project.key, project.workspace),
+            )
+            for row in rows:
+                task = tasks._task(row)
+                event = _latest(con, task)
+                kind = classify(project, task, event, coding=self.coding)
+                if kind not in _KINDS and kind != "failure":
+                    waiting += 1
+                if event:
+                    checks.append(self._check(con, Request(task, event, kind)))
+        return active, waiting, checks
+
+    def status(self) -> dict[str, Any]:
+        """Inspect admission without probing, spending an attempt or refreshing a lease."""
+        active, waiting, checks = self._read()
+        lease = maintenance.read_json(self.root / "reservation.json")
+        due = any(item.status == "eligible" for item in checks)
+        probing = any(item.request.event.id == lease.get("event") for item in checks)
+        reserved = int(
+            active < self.limit and (due or probing) and time.time() < _timestamp(lease, "until")
+        )
+        return dict(
+            workspace=self.project.workspace,
+            project=self.project.key,
+            limit=self.limit,
+            active=active,
+            waiting=waiting,
+            reserved=reserved,
+            available=max(0, self.limit - active - reserved),
+            items=[x.result() for x in checks],
+        )
+
+    def _current(self, con: sqlite3.Connection, request: Request) -> bool:
+        task = tasks._load(con, request.task.ref)
+        return (
+            task == request.task
+            and _latest(con, task) == request.event
+            and _available(con, request)
+        )
+
+    def _authorize(self) -> None:
+        if any(
+            os.environ.get(key) for key in ("ENSO_TASK", "ENSO_LIFECYCLE", "ENSO_ORIGIN_TRANSPORT")
+        ):
+            raise tasks.TaskError(
+                "queue recovery requires the operator or project maintenance command"
+            )
+        job = os.environ.get("ENSO_JOB")
+        run_id = tasks.in_run(os.environ)
+        if not job and not run_id:
+            return
+        expected = f"{self.project.workspace}:{self.project.key.lower()}-lore-maintenance"
+        if self.coding and run_id and job == expected:
+            run = runs.get(self.paths, run_id)
+            if (
+                run
+                and run.id == run_id
+                and run.job == job
+                and run.kind == "command"
+                and run.status == "running"
+            ):
+                return
+        raise tasks.TaskError("queue recovery requires the operator or project maintenance command")
+
+    def _resume(
+        self, config: Config, request: Request, message: str, *, reset: bool = False
+    ) -> bool:
+        # The probe never holds a write transaction. Revalidate under the same write
+        # lock as the move, including the capacity another admission may have used.
+        self._authorize()
+        if load_config(self.paths).projects.get(self.project.key) != self.project:
+            return False
+        with db.transaction(self.paths) as con:
+            if not self._current(con, request) or _counts(con, self.project)[0] >= self.limit:
+                return False
+            task = request.task
+            route, target = workflow_state.destination(self.project, task, "resume")
+            if target != request.event.from_stage or route != task.route:
+                return False
+            if reset:
+                tasks._record(
+                    con,
+                    task.id,
+                    "workflow_reset",
+                    tasks.ENSO_ACTOR,
+                    None,
+                    message="One automatic attempt to fix the reported defect.",
+                )
+            tasks._apply_move(
+                con,
+                task,
+                "resume",
+                target,
+                actor=tasks.ENSO_ACTOR,
+                run_id=None,
+                message=message,
+                after_ref=None,
+                config=config,
+            )
+        return True
+
+    def _reserve(self, event: int | None = None) -> None:
+        # Expire an abandoned in-flight check even after a hard stop.
+        maintenance.write_json(
+            self.root / "reservation.json",
+            dict(event=event, until=time.time() + (1200 if event else 660)),
+        )
+
+    async def _probe(self, config: Config, check: Check) -> str:
+        request = check.request
+        event = request.event.id
+        with db.reader(self.paths) as con:
+            if not self._current(con, request):
+                return "changed"
+        self._reserve(event)
+        try:
+            maintenance.write_json(
+                self.root / f"{event}.json",
+                dict(
+                    attempts=check.attempts + 1,
+                    next=time.time() + (900, 3600, 14400)[check.attempts],
+                ),
+            )
+            text = await recovery_probes.verify(
+                self.paths, self.project, request, coding=self.coding
+            )
+            if text:
+                reason = f"{_RECOVERED}{request.kind} (event {event}). {text}"
+                return "resumed" if self._resume(config, request, reason) else "changed"
+            if check.attempts == 2:
+                with db.transaction(self.paths) as con:
+                    if self._current(con, request):
+                        tasks._record(
+                            con,
+                            request.task.id,
+                            "noted",
+                            tasks.ENSO_ACTOR,
+                            None,
+                            message=f"Review needed after three failed {request.kind} checks.",
+                        )
+                return "escalated"
+            return "deferred"
+        finally:
+            self._reserve()
+
+    def _technical(self, config: Config, checks: list[Check]) -> str | None:
+        for check in checks:
+            request = check.request
+            task, event = request.task, request.event
+            if request.kind != "failure" or event.actor != tasks.ENSO_ACTOR:
+                continue
+            stage = self.project.stage(event.from_stage or "")
+            if not stage or stage.human or stage.command or stage.integrate:
+                continue
+            feedback = _feedback(self.paths, request)
+            if not feedback:
+                continue
+            with db.reader(self.paths) as con:
+                if (
+                    not self._current(con, request)
+                    or con.execute(
+                        "SELECT 1 FROM _enso_task_events WHERE task_id=? AND kind='moved' "
+                        "AND message LIKE ? LIMIT 1",
+                        (task.id, _REPAIR + "%"),
+                    ).fetchone()
+                ):
+                    continue
+            with worktrees.execution_context(self.paths, task.ref):
+                if self._resume(config, request, _REPAIR + feedback[:3000], reset=True):
+                    return task.ref
+        return None
+
+    async def repair(self, config: Config) -> dict[str, str]:
+        """Operator-only. A worker cannot use its own report as permission to resume."""
+        self._authorize()
+        if not self.project.active or os.environ.get("WORKER_ACCESS") == "hold":
+            return {"outcome": "held"}
+        try:
+            fd = locks.acquire(self.paths.lock("queue", self.project.workspace, self.project.key))
+        except BlockingIOError:
+            return {"outcome": "busy"}
+        try:
+            active, _, checks = self._read()
+            due = [x for x in checks if x.status == "eligible"]
+            if due:
+                self._reserve()
+            if active >= self.limit:
+                return {"outcome": "full"}
+            if due:
+                check = min(due, key=lambda c: (c.attempts, c.request.event.id))
+                with worktrees.execution_context(self.paths, check.request.task.ref):
+                    return {
+                        "ref": check.request.task.ref,
+                        "outcome": await self._probe(config, check),
+                    }
+            if self.coding and active < max(1, self.limit - 1):
+                ref = self._technical(config, checks)
+                if ref:
+                    return {"ref": ref, "outcome": "repaired"}
+            return {"outcome": "idle"}
+        except worktrees.WorktreeBusyError:
+            return {"outcome": "busy"}
+        finally:
+            os.close(fd)
+
+
+def _feedback(paths: Paths, request: Request) -> str:
+    event = request.event
+    history = workflows.history(paths, request.task.ref)
+    if not history:
+        return ""
+    latest = history[0]
+    if (
+        latest["id"] != event.payload.get("transaction_id")
+        or latest["status"] != "blocked"
+        or latest.get("block") != "failure"
+    ):
+        return ""
+    if (
+        event.from_stage == "build"
+        and event.message.startswith("Required check ")
+        and latest["checks"]
+        and latest["checks"][-1]["status"] == "failed"
+    ):
+        return "Inspect the failed check, fix the cause and rerun it."
+    if (
+        event.from_stage in ("qa", "review")
+        and event.message.startswith("Stage return limit exhausted")
+        and latest.get("move") == "return"
+        and latest.get("to_stage") == "build"
+    ):
+        return str(latest.get("message") or "")
+    return ""

@@ -2,9 +2,11 @@
 
 import hashlib
 import json
+import os
 import re
 import shlex
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -172,3 +174,57 @@ def pin(agent: fleet.Agent, workspace: str, project: str, release: str) -> dict[
         assignment(agent), doc if len(docs) == 1 else {"projects": list(docs.values())}
     )
     return doc
+
+
+def prepare_queue(source: str, name: str) -> dict[str, Any]:
+    """Build a private successor from an exact release without touching inventory or pins."""
+    from . import __version__, locks
+
+    if not fleet.NAME.fullmatch(source) or not fleet.NAME.fullmatch(name):
+        raise ValueError("expected two release names")
+    root = fleet.directory() / "workflows"
+    releases = root / "releases"
+    manifest = releases / source / "manifest.json"
+    if (
+        not manifest.is_file()
+        or manifest.is_symlink()
+        or manifest.stat().st_size > 16384
+        or (releases / source).is_symlink()
+        or releases.is_symlink()
+        or root.is_symlink()
+    ):
+        raise ValueError("missing or unsafe source release")
+    data = package(dict(release=source, sha256=target.digest(manifest.read_bytes())))
+    scripts = data["scripts"]
+    if "queue_health.py" not in scripts:
+        raise ValueError("source workflow does not use queue_health.py")
+    scripts["queue_health.py"] = (
+        Path(__file__).parent / "bundled/coding/queue-adapter"
+    ).read_text()
+    files = {key: target.digest(text.encode()) for key, text in scripts.items()}
+    if sum(len(text.encode()) for text in scripts.values()) > target.MAX_SIZE:
+        raise ValueError("updated workflow is too large")
+    dest = releases / name
+    receipt = dict(format=1, version=name, enso=__version__, files=files)
+    try:
+        fd = locks.acquire(fleet.directory() / "inventory.lock")
+    except BlockingIOError:
+        raise ValueError("another fleet change is in progress") from None
+    try:
+        if os.path.lexists(dest) or os.path.lexists(root / "aliases" / name):
+            raise ValueError("choose a new release name")
+        with tempfile.TemporaryDirectory(dir=releases) as tmp:
+            staging = Path(tmp)
+            for key, text in scripts.items():
+                target.check_script(key, text.encode())
+                (staging / key).write_bytes(text.encode())
+            fleet.maintenance.write_json(staging / "manifest.json", receipt)
+            staging.rename(dest)
+    finally:
+        os.close(fd)
+    return dict(
+        source=source,
+        release=name,
+        enso=__version__,
+        sha256=target.digest((dest / "manifest.json").read_bytes()),
+    )

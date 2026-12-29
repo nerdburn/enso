@@ -185,6 +185,22 @@ class Install:
             raise ValueError("cannot identify Enso runtime")
         return version[-1]
 
+    def supports_queue(self, scripts: Data) -> bool:
+        # A development snapshot can report the previous tag's version. An
+        # unchanged version string alone cannot prove that its CLI has this API.
+        source = scripts.get("queue_health.py", "")
+        if "# enso-native-queue-v1" not in source.splitlines():
+            return True
+        result = subprocess.run(
+            [str(Path.home() / ".local/bin/enso"), "workflow", "asset", "queue-adapter"],
+            cwd=self.home,
+            env=dict(os.environ, ENSO_HOME=str(self.home)),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=18,
+        )
+        return result.returncode == 0 and result.stdout == source.encode()
+
     def plan(self) -> Data:
         release = self.req["release"]
         version = release["version"]
@@ -229,7 +245,9 @@ class Install:
             )
         )
         running = self.runtime()
-        if running != release["enso"] and state != "interrupted":
+        if state != "interrupted" and (
+            running != release["enso"] or not self.supports_queue(release["scripts"])
+        ):
             state = "incompatible"
         result = dict(
             runtime=running,
@@ -245,7 +263,9 @@ class Install:
         if not self.req["apply"] or state == "current":
             return result
         if state == "incompatible":
-            raise ValueError("workflow requires Enso " + release["enso"])
+            raise ValueError(
+                "incompatible runtime or queue adapter, workflow requires Enso " + release["enso"]
+            )
         if state == "interrupted":
             raise ValueError("interrupted deployment, run fleet rollback first")
         if (state in ("unmanaged", "drift") or self.req["adopt"]) and self.req["adopt"] != review:

@@ -365,3 +365,61 @@ def resolve_event(
     echo_json({"ok": True, "event": event, "decision": decision}) if as_json else typer.echo(
         f"Resolved {event}"
     )
+
+
+@workflow_app.command("queue")
+def queue(
+    key: str,
+    limit: int = typer.Option(6, "--limit", help="Maximum active tasks for this pass."),
+    repair: bool = typer.Option(False, "--repair", help="Run one eligible recovery."),
+    coding: bool = typer.Option(False, "--coding", help="Enable coding preset compatibility."),
+    workspace: str | None = WORKSPACE,
+    as_json: bool = JSON_FLAG,
+) -> None:
+    """Inspect a project queue or run an operator maintenance pass."""
+    from .. import db, queue_recovery, worktrees
+
+    paths = Paths.from_env()
+    config = load(paths, as_json=as_json)
+    key = key.strip().upper()
+    _scope(paths, config, workspace, project=key, as_json=as_json)
+    if limit < 1:
+        fail(["--limit must be positive"], as_json=as_json)
+    policy = queue_recovery.Queue(paths, config.projects[key], limit, coding)
+    try:
+        action = asyncio.run(policy.repair(config)) if repair else None
+        report = policy.status()
+    except (
+        tasks.TaskError,
+        ConfigError,
+        worktrees.WorktreeError,
+        maintenance.UpdateError,
+        db.MissingDatabaseError,
+        db.UnreadableDatabaseError,
+        ValueError,
+        OSError,
+    ) as exc:
+        fail([str(exc)], as_json=as_json)
+    if as_json:
+        echo_json({**report, "action": action})
+        return
+    if action:
+        typer.echo(" ".join(action.values()))
+    typer.echo(
+        f"{key}  {report['active']} active  {report['waiting']} waiting  "
+        f"{report['reserved']} reserved  {report['available']} available"
+    )
+    for item in report["items"]:
+        typer.echo(f"{item['ref']}  {item['kind']}  {item['status']}  attempts={item['attempts']}")
+
+
+@workflow_app.command("asset")
+def asset(name: str, as_json: bool = JSON_FLAG) -> None:
+    """Print a standalone coding integration script from the installed release."""
+    if name not in ("queue-adapter", "worker-cli"):
+        fail(["asset must be queue-adapter or worker-cli"], as_json=as_json)
+    script = (Path(__file__).parents[1] / "bundled" / "coding" / name).read_text(encoding="utf-8")
+    if as_json:
+        echo_json({"name": name, "source": script})
+    else:
+        typer.echo(script, nl=False)

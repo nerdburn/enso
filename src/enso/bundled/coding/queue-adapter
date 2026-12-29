@@ -1,0 +1,37 @@
+#!/usr/bin/env python3
+"""Compatibility entry point for coding projects that use queue_health.py."""
+# enso-native-queue-v1
+import json
+import os
+import subprocess
+import sys
+
+
+def report(repair=False):
+    cmd = [
+        os.environ["ENSO_BIN"], "workflow", "queue", os.environ["ENSO_PROJECT"],
+        "--workspace", os.environ["ENSO_WORKSPACE"], "--limit", os.environ["WORKFLOW_WIP_LIMIT"],
+        "--coding", "--json",
+    ]
+    if repair:
+        cmd.append("--repair")
+    return json.loads(subprocess.check_output(cmd, text=True))
+
+
+def counts(tasks, *, admission=True):
+    # Dispatch and pick still pass their list. Re-read the authoritative queue
+    # together with reservations, including any new claims since the list call.
+    row = report()
+    return row["active"] + (row["reserved"] if admission else 0), row["waiting"]
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["counts"]:
+        print(*counts(json.load(sys.stdin)))
+    elif sys.argv[1:] == ["repair"]:
+        print(json.dumps(report(True)["action"]), file=sys.stderr)
+    elif sys.argv[1:] == ["status"]:
+        for item in report()["items"]:
+            print(*(item[k] for k in ("ref", "event", "kind", "status", "attempts")))
+    else:
+        sys.exit("expected counts, status or repair")

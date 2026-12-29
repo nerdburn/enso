@@ -284,3 +284,16 @@ def pin(
             show(fleet_workflow.pin(agents[name], workspace, project, release), as_json)
     except ERRORS as exc:
         error(exc, as_json)
+
+
+@fleet_app.command("prepare-queue")
+def prepare_queue(
+    name: str,
+    source: str = typer.Option(..., "--from", help="Exact existing coding workflow release."),
+    as_json: bool = JSON_FLAG,
+) -> None:
+    """Prepare a new private workflow release with Enso's queue adapter. No deployment."""
+    try:
+        show(fleet_workflow.prepare_queue(source, name), as_json)
+    except ERRORS as exc:
+        error(exc, as_json)

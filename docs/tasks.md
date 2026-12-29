@@ -217,6 +217,63 @@ It is refused, exit 1, when no run holds the task, with a pointer to `task block
 that already ended or a manual verification; and inside a job run or lifecycle script, where
 a run blocks its own task instead and never stops another.
 
+## Queue recovery
+
+`enso workflow queue APP --workspace team --limit 6 --json` reads one project's
+queue. The workspace follows the usual CLI scope. The limit is a positive integer
+(default 6) for this invocation. Use the same value for dispatch and maintenance.
+This command installs no job and changes no project setting.
+
+- `active` counts running and queued automated stages. Backlog, blocked, human
+  stages, signoff and terminal work consume no active slots.
+- `waiting` counts human stages, signoff, dependencies and unclassified or human
+  holds. Technical failures and recognized prerequisite requests are separate.
+- `reserved` protects at most one free slot for a due check (11 minutes after
+  maintenance) or a running check (20 minutes). Dispatch can admit up to
+  `available` additional tasks, the nonnegative remainder after both deductions.
+- `items` lists blocked tasks with a move event, its source stage, kind, status
+  and attempt count. `action` is null for inspection. With `--repair` it gives
+  the outcome and task reference when applicable.
+
+A worker can request a prerequisite by blocking with a message such as
+`Operator: [document] Need the approved brief.` Supported tags are `sandbox-db`,
+`worker-access`, `lore`, `document`, `environment` and `evidence`. Enso considers
+only the recorded block from a job run in the owning workspace. Notes, human
+decisions, approvals, stops and dependencies cannot authorize a check.
+
+Install a trusted executable at
+`$ENSO_HOME/recovery/WORKSPACE/PROJECT/KIND` (default home `~/.enso`). Use mode
+700 for the executable and private directories. Enso rejects links, foreign
+ownership and group or world write access. The check runs in its own directory
+with the operator environment, minus run and task identity. Keep it read-only
+and verify the specific prerequisite independently. It gets only identifiers
+on standard input, for example
+
+```json
+{"workspace":"team","project":"APP","ref":"APP-001","stage":"qa","event":71,"kind":"document"}
+```
+
+Exit zero within 90 seconds and write one JSON object of at most 4096 bytes to
+standard output. Echo the integer event ID. Only boolean true and a nonempty
+handoff permit recovery. The handoff enters the task history. Never include
+credentials or private source material.
+
+```json
+{"event":71,"ready":true,"handoff":"Use the approved brief in the project document store."}
+```
+
+`enso workflow queue APP --workspace team --repair` runs at most one check,
+outside a task or agent turn. Missing checks show `needs-adapter`. A failed check
+waits 15 minutes, then one hour, then escalates after the third attempt.
+Interrupted checks also spend an attempt. Enso persists receipts under
+`runtime/queue-recovery/WORKSPACE/PROJECT/` in the home. A successful check
+resumes only the interrupted stage on its existing route. A repeated block of
+the same kind on that stage needs review. An intervening claim, attention flag,
+unsettled hook, project change or full queue prevents the move. Recovery grants
+no approval and skips no acceptance check. The optional
+[coding policy](coding-workflow.md#coding-queue-maintenance) adds legacy
+classification and sandbox checks.
+
 ## Who is acting
 
 Actor identity is derived from the environment, never passed:

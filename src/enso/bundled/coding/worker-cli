@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""Snapshot reads and locally validated handoffs for a disposable sandbox."""
+import json
+import os
+import sys
+from pathlib import Path
+
+TURN = Path(os.environ["WORKER_TURN_DIR"])
+ARGS = sys.argv[1:]
+OPTIONS = {
+    "advance": {"--message", "--output-file", "--ref", "--route", "--approve"},
+    "return": {"--message"},
+    "block": {"--message", "--after"},
+    "note": set(),
+    "ref": set(),
+}
+
+
+def refuse(reason):
+    print(f"enso: {reason}", file=sys.stderr)
+    sys.exit(2)
+
+
+def snapshot(name):
+    try:
+        return (TURN.parent / name).read_text(encoding="utf-8")
+    except OSError:
+        refuse("Snapshot is unavailable.")
+
+
+def validate_route(value):
+    try:
+        choices = json.loads(snapshot("workflow-show.json"))["contract"]["choices"]
+    except (ValueError, TypeError, KeyError):
+        refuse("Cannot verify this stage's route choices.")
+    if choices == []:
+        refuse("Retry without --route. Keep the route recommendation in the output file.")
+    if not isinstance(choices, list) or value not in choices:
+        refuse("Undeclared route. Check contract.choices in workflow show --json.")
+
+
+def record(move):
+    seen, positional, files = set(), [], {}
+    normalized = ARGS[:2]
+    args = iter(ARGS[2:])
+    for arg in args:
+        if not arg.startswith("-") or arg == "-":
+            positional.append(arg)
+            normalized.append(arg)
+            continue
+        if arg == "--json":
+            normalized.append(arg)
+            continue
+        key, equal, value = arg.partition("=")
+        if key not in OPTIONS[move] | {"--workspace"}:
+            refuse(f"No such option {key}")
+        if key in seen and key != "--ref":
+            refuse(f"Specify {key} only once.")
+        seen.add(key)
+        if not equal:
+            value = next(args, None)
+        if not value:
+            refuse(f"Missing value for {key}")
+        if key == "--route":
+            validate_route(value)
+        if key == "--output-file" and value != "-":
+            try:
+                with open(value, encoding="utf-8") as source:
+                    content = source.read(262145)
+            except (OSError, UnicodeError):
+                refuse("Cannot read output file.")
+            if len(content.encode()) > 262144:
+                refuse("Output exceeds 256 KiB.")
+            files[value] = content
+        normalized.extend([key, value])
+    if "--message" in OPTIONS[move] and "--message" not in seen:
+        refuse("Missing option --message")
+    if len(positional) != {"note": 2, "ref": 3}.get(move, 1):
+        refuse("Check task reference and positional arguments.")
+    call = {"argv": normalized, "files": files}
+    if "-" in normalized:
+        call["stdin"] = sys.stdin.read()
+    with (TURN / "calls.jsonl").open("a", encoding="utf-8") as output:
+        output.write(json.dumps(call) + "\n")
+    print(f"{move} {positional[0]} recorded for replay. End your turn now.")
+
+
+if ARGS[:2] in (["task", "show"], ["workflow", "show"]):
+    kind = ARGS[0]
+    suffix = "json" if "--json" in ARGS or kind == "workflow" else "txt"
+    sys.stdout.write(snapshot(f"{kind}-show.{suffix}"))
+elif len(ARGS) >= 2 and ARGS[0] == "task" and ARGS[1] in OPTIONS:
+    if "--help" in ARGS or "-h" in ARGS:
+        print("enso task", ARGS[1], "REF", *sorted(OPTIONS[ARGS[1]]))
+    else:
+        record(ARGS[1])
+else:
+    refuse("Only snapshot reads and task handoffs are available here.")

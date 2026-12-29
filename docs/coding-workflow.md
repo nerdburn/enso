@@ -105,8 +105,8 @@ A fleet script upgrade alone does not provision access or replace launchers.
 | `LORE_QUEUE_LABEL` | Defaults to up-next, or up-next- plus the lowercased key with a sibling note. Explicit empty selects legacy assignment where supported. The committed queue takes precedence over goal picks. |
 | `WORKFLOW_SIBLING_NOTE`, `WORKFLOW_PICK_ROUTES` | Optional ownership guidance and JSON routing map. Each repository key maps to an object with assignee and about. An optional both key names the lead repository. |
 | `WORKFLOW_DISPATCH_SCHEDULE`, `LORE_MAX_NEW` | Dispatch and maintenance cron (every five minutes). New admissions per tick default to one. Zero pauses new admissions. |
-| `WORKFLOW_WIP_LIMIT`, `WORKFLOW_PICK_WAITING_MAX` | Active limit 3. Committed queues default to a limit of 3 waiting for signoff or human decisions. Technical failures do not count. Use a nonnegative integer or off for the waiting limit. Zero stops admission. |
-| `WORKFLOW_MAX_CONCURRENCY` | Simultaneous project stage runs, default 2. Separate from the number of tickets in flight. |
+| `WORKFLOW_WIP_LIMIT`, `WORKFLOW_PICK_WAITING_MAX` | Active limit 6. Committed queues default to a limit of 3 waiting for signoff or human decisions. Technical failures do not count. Use a nonnegative integer or off for the waiting limit. Zero stops admission. |
+| `WORKFLOW_MAX_CONCURRENCY` | Simultaneous project stage runs, default 9. Separate from the number of tickets in flight. |
 | `WORKFLOW_MERGED_TICKETS` | on (fresh render default) closes eligible tickets merged outside the workflow. shadow reports candidates. off skips reconciliation. |
 | `LORE_BRIDGE_REF` | Revision for the standalone bridge, default 2cdb7a8. Committed queues use the matching installed Lore CLI and queue bridge. |
 
@@ -139,6 +139,47 @@ The renderer supplies `ENSO_PROJECT`, `LORE_STATUS_MAP`, `LORE_BIN` and
 `WORKFLOW_MERGED_DAYS` (14 days) and `WORKFLOW_MERGED_EVERY` (1800 seconds).
 Use an exported environment for these overrides. Check the rendered environment
 before relying on them.
+
+## Coding queue maintenance
+
+With the project's exported workflow environment, inspect
+`enso workflow queue APP --workspace team --coding --limit "$WORKFLOW_WIP_LIMIT"`.
+Add `--repair` for one maintenance action. The
+[core queue policy](tasks.md#queue-recovery) applies. The optional `--coding`
+flag also recognizes older untagged operator requests from build, review and QA.
+An explicit home check wins over `~/.config/enso-agent/recovery/WORKSPACE/PROJECT/KIND`
+and the built-in worker checks. A failing override keeps the task blocked.
+`WORKER_ACCESS=hold` or an inactive project pauses repair.
+
+For a registered job in `~/.config/enso-agent/worker-jobs`, worker access uses
+`~/.local/bin/enso-worker ls --probe`. With `WORKFLOW_SANDBOX_DB=postgres`,
+QA database recovery checks the saved open PR against `WORKFLOW_REPO`,
+`WORKFLOW_BASE` (defaults to project base) and local HEAD before and after
+a sandbox check. The worker must connect to its loopback database and find
+synthetic credentials in `ENSO_TEST_ACCOUNTS`, including an admin when requested.
+This verifies local prerequisites only. Hosted access, real sign-in and application
+behavior still need their own checks.
+
+With no due prerequisite and spare capacity, coding maintenance allows one
+extra retry per task for a failed build check or a QA or review return to build
+that exhausted its budget. It resets the budget and resumes the interrupted
+stage with feedback. Later attention flags, approval gates and signoff still apply.
+
+Use [fleet preparation](fleet.md#preparing-a-queue-adapter) for existing private
+scripts. `enso workflow asset queue-adapter` prints the compatibility script for
+`queue_health.py`. Its counts and status operations read Enso directly. Repair
+is for the operator or the project's active maintenance command
+(`app-lore-maintenance` for APP). Enso verifies the run ID, workspace, job name
+and command type against run history. Set `ENSO_BIN`, `ENSO_PROJECT`, `ENSO_WORKSPACE` and
+`WORKFLOW_WIP_LIMIT` in the job environment.
+
+`enso workflow asset worker-cli` prints the Python script for the sandbox's
+`enso` executable. The worker manager supplies `WORKER_TURN_DIR` and sibling
+`task-show.txt`, `task-show.json` and `workflow-show.json` snapshots. It must
+validate and replay the resulting `calls.jsonl` on the host. A worker may pass
+`--route` only for a listed `contract.choices` entry. The current route alone
+grants no choice. Both asset commands accept `--json` for name and source.
+Exporting either script leaves installed workers and projects unchanged.
 
 ## Questions and approvals
 
