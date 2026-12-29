@@ -322,7 +322,7 @@ def test_replacement_never_converts_legacy_task_stages(enso_home, repo_config, s
 
 
 def test_approve_rules_continues_the_handoff_it_blocked(
-    enso_home: Paths, repo_config: Config, repo: Path
+    enso_home: Paths, repo_config: Config, repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     commit_file(repo, "test_health.py", "original\n", "test: acceptance input")
     checks = [{"name": "test", "command": "true"}]
@@ -338,6 +338,16 @@ def test_approve_rules_continues_the_handoff_it_blocked(
     )
     refused = asyncio.run(workflows.evaluate(enso_home, config, task.ref, "r1", dict(os.environ)))
     workflows.interrupt(enso_home, config, task.ref, "r1", refused.feedback)
+    # Dispatch filled the last slot while maintenance was reviewing the edit.
+    monkeypatch.setenv("ENSO_JOB", "default:en-lore-maintenance")
+    monkeypatch.setenv("WORKFLOW_WIP_LIMIT", "1")
+    other = tasks.create(enso_home, config, "EN", "New work", actor="job:default:en-lore-dispatch")
+    before = tasks.events(enso_home, task.ref)
+    denied = invoke("approve-rules", task.ref, "--message", "Sound edit")
+    assert denied.exit_code == 1 and "no available slot" in denied.stdout
+    assert tasks.events(enso_home, task.ref) == before
+    assert tasks.get(enso_home, task.ref).stage == "blocked"
+    tasks.move(enso_home, config, other.ref, "drop", actor="user:test", run_id=None, message="done")
     result = invoke("approve-rules", task.ref, "--message", "Sound edit")
     assert result.exit_code == 0, result.output
     assert json.loads(result.stdout) | {"ref": task.ref} == {

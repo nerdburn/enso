@@ -1403,6 +1403,8 @@ async def approve_rules(paths: Paths, config: Config, ref: str, message: str) ->
                     run_id=run_id,
                     message="Changed tests approved; checking the handoff again",
                     after_ref=None,
+                    config=config,
+                    hooks=False,
                 )
                 _claim_manual(con, current, run_id, actor)
             return await _operator_handoff(

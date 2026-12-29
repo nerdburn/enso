@@ -358,6 +358,9 @@ def create(
         after_ref = _existing_ref(con, after, "--after", None)
         origin = _existing_ref(con, from_ref, "--from", None)
         stage = "backlog" if backlog else "blocked" if after_ref else entry_stage
+        from . import queue_recovery
+
+        queue_recovery.require_slot(con, config, owner, actor, stage)
         number = con.execute(
             "SELECT coalesce(max(number), 0) + 1 FROM _enso_tasks WHERE project = ?", (key,)
         ).fetchone()[0]
@@ -724,17 +727,22 @@ def _apply_move(
     message: str,
     after_ref: str | None,
     attention: bool = False,
-    config: Config | None = None,
+    config: Config,
+    hooks: bool = True,
     transaction_id: str | None = None,
     block: str | None = None,
 ) -> Task:
     """Change the stage, clear the claim, record the event; the rules were checked already.
 
-    ``block`` is the block kind, required for a block move; ``config`` enqueues lifecycle
-    hooks, and a move without it (an internal resume) runs none.
+    ``block`` is required for a block move. Internal approval resumes skip lifecycle hooks.
     """
     if (move_id == "block") != (block in BLOCK_KINDS):
         raise ValueError(f"a {move_id} move takes {'a' if move_id == 'block' else 'no'} block kind")
+    project = _project(config, task.project, task.workspace)
+    if move_id == "resume":
+        from . import queue_recovery
+
+        queue_recovery.require_slot(con, config, project, actor, to, task.stage)
     stamp = db.now()
     con.execute(
         """UPDATE _enso_tasks
@@ -767,12 +775,12 @@ def _apply_move(
             **({"transaction_id": transaction_id} if transaction_id else {}),
         },
     )
-    if config is not None:
+    if hooks:
         from . import workflows
 
         workflows.enqueue(
             con,
-            _project(config, task.project, task.workspace),
+            project,
             task,
             to,
             run_id,

@@ -366,3 +366,99 @@ async def test_one_build_repair_respects_later_attention(queue, flag):
             break
         assert action["outcome"] == "repaired"
         assert tasks.get(paths, ref).stage == "build"
+
+
+def test_dispatch_and_maintenance_compete_for_one_slot(queue, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    policy, config = queue
+    ref = block(queue)
+    policy = queue_recovery.Queue(policy.paths, policy.project, 6, coding=True)
+    for i in range(5):
+        tasks.create(policy.paths, config, "EN", f"Active {i}", actor="user:owner")
+    monkeypatch.setenv("WORKFLOW_WIP_LIMIT", "6")
+    ready = Barrier(2)
+
+    def compete(job):
+        assert policy.status()["available"] == 1
+        ready.wait(timeout=10)
+        actor = f"job:default:en-lore-{job}"
+        try:
+            if job == "dispatch":
+                tasks.create(policy.paths, config, "EN", "New work", actor=actor)
+            else:
+                tasks.move(policy.paths, config, ref, "resume", actor=actor, run_id=None)
+        except tasks.TaskError as exc:
+            assert "no available slot" in str(exc)
+            return False
+        return True
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        started, resumed = pool.map(compete, ["dispatch", "maintenance"])
+    assert started != resumed
+    assert policy.status()["active"] == 6
+    assert tasks.get(policy.paths, ref).stage == ("qa" if resumed else "blocked")
+
+
+def test_dispatch_rechecks_stale_count_and_preserves_duplicate_receipt(queue, monkeypatch):
+    policy, config = queue
+    ref = block(queue)
+    monkeypatch.setenv("WORKFLOW_WIP_LIMIT", "1")
+    monkeypatch.setenv("ENSO_JOB", "default:en-lore-dispatch")
+
+    def dispatch(key):
+        return runner.invoke(
+            app,
+            [
+                "task",
+                "add",
+                key,
+                "--project",
+                "EN",
+                "--unique-ref",
+                "lore:" + key,
+                "--workspace",
+                "default",
+                "--json",
+            ],
+        )
+
+    assert policy.status()["available"] == 1
+    tasks.move(
+        policy.paths, config, ref, "resume", actor="job:default:en-lore-maintenance", run_id=None
+    )
+    denied = dispatch("T-1")
+    assert denied.exit_code == 1 and "no available slot" in json.loads(denied.stdout)["error"]
+    tasks.move(policy.paths, config, ref, "drop", actor="user:owner", run_id=None, message="done")
+    assert json.loads(dispatch("T-1").stdout)["ref"] == "EN-002"
+    assert json.loads(dispatch("T-1").stdout)["existing"]["ref"] == "EN-002"
+
+
+async def test_dispatch_cannot_take_recovery_reservation(queue, monkeypatch):
+    policy, config = queue
+    ref = block(queue)
+    adapter(policy.paths)
+    monkeypatch.setenv("WORKFLOW_WIP_LIMIT", "1")
+
+    async def verify(paths, project, request, *, coding):
+        actor = "job:default:en-lore-dispatch"
+        with pytest.raises(tasks.TaskError, match="no available slot"):
+            tasks.create(paths, config, "EN", "New work", actor=actor)
+        tasks.create(paths, config, "EN", "Parked", actor=actor, backlog=True)
+        return "Verified"
+
+    monkeypatch.setattr(recovery_probes, "verify", verify)
+    assert await policy.repair(config) == {"ref": ref, "outcome": "resumed"}
+
+
+def test_limit_is_scoped_to_owning_jobs_and_active_intake(queue, monkeypatch):
+    policy, config = queue
+    monkeypatch.setenv("WORKFLOW_WIP_LIMIT", "bad")
+    actor = "job:default:en-lore-dispatch"
+    with pytest.raises(tasks.TaskError, match="positive integer"):
+        tasks.create(policy.paths, config, "EN", "Bad limit", actor=actor)
+    owner = tasks.create(policy.paths, config, "EN", "Operator", actor="user:owner")
+    tasks.create(policy.paths, config, "EN", "Dependent", actor=actor, after=owner.ref)
+    tasks.create(policy.paths, config, "EN", "Other job", actor="job:default:other")
+    assert policy.status()["active"] == 2

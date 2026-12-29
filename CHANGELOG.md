@@ -5,6 +5,11 @@ All notable changes to Enso are documented here, following
 
 ## [Unreleased]
 
+### Fixed
+
+- Coding dispatch and maintenance now check capacity when writing a task, so
+  simultaneous jobs cannot both take the last active slot.
+
 ## [0.10.0] - 2026-12-28
 
 ### Added

@@ -7,6 +7,7 @@ import os
 import re
 import sqlite3
 import time
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -137,6 +138,43 @@ def _timestamp(data: dict[str, Any], key: str) -> float:
     return value
 
 
+def _active(project: ProjectConfig, stage: str) -> bool:
+    return stage not in BUILTIN_STAGES and stage != "signoff" and stage not in project.human_stages
+
+
+def require_slot(
+    con: sqlite3.Connection,
+    config: Config,
+    project: ProjectConfig,
+    actor: str,
+    target: str,
+    previous: str | None = None,
+) -> None:
+    """Check coding admission inside the transaction that consumes the slot.
+
+    Maintenance drops ENSO_RUN_ID for operator actions but retains its job identity.
+    Native recovery uses its own capacity check and can spend its reservation.
+    """
+    raw = os.environ.get("WORKFLOW_WIP_LIMIT")
+    prefix = f"job:{project.workspace}:{project.key.lower()}-lore-"
+    if raw is None or actor not in (prefix + "dispatch", prefix + "maintenance"):
+        return
+    if not _active(project, target) or (previous and _active(project, previous)):
+        return
+    if not raw.isascii() or not raw.isdecimal() or int(raw) < 1:
+        raise tasks.TaskError("WORKFLOW_WIP_LIMIT must be a positive integer")
+    limit = int(raw)
+    active, _ = _counts(con, project)
+    if active < limit - 1:
+        return
+    queue = Queue(config.paths, project, limit, coding=True)
+    checks = (check for _, check in queue._blocked(con) if check is not None)
+    if active >= limit or queue._reserved(checks):
+        raise tasks.TaskError(
+            f"{project.key} has no available slot (limit {limit}); retry next tick"
+        )
+
+
 def _counts(con: sqlite3.Connection, project: ProjectConfig) -> tuple[int, int]:
     active = waiting = 0
     for stage, amount in con.execute(
@@ -145,7 +183,7 @@ def _counts(con: sqlite3.Connection, project: ProjectConfig) -> tuple[int, int]:
     ):
         if stage in project.human_stages or stage == "signoff":
             waiting += amount
-        elif stage not in BUILTIN_STAGES:
+        elif _active(project, stage):
             active += amount
     return active, waiting
 
@@ -200,36 +238,42 @@ class Queue:
             status = "eligible"
         return Check(request, status, attempts)
 
-    def _read(self) -> tuple[int, int, list[Check]]:
+    def _blocked(self, con: sqlite3.Connection) -> Iterator[tuple[str, Check | None]]:
         project = self.project
+        rows = con.execute(
+            "SELECT * FROM _enso_tasks WHERE project=? AND workspace=? "
+            "AND stage='blocked' ORDER BY id",
+            (project.key, project.workspace),
+        )
+        for row in rows:
+            task = tasks._task(row)
+            event = _latest(con, task)
+            kind = classify(project, task, event, coding=self.coding)
+            yield kind, self._check(con, Request(task, event, kind)) if event else None
+
+    def _read(self) -> tuple[int, int, list[Check]]:
         checks = []
         with db.reader(self.paths) as con:
             con.execute("BEGIN")
-            active, waiting = _counts(con, project)
-            rows = con.execute(
-                "SELECT * FROM _enso_tasks WHERE project=? AND workspace=? "
-                "AND stage='blocked' ORDER BY id",
-                (project.key, project.workspace),
-            )
-            for row in rows:
-                task = tasks._task(row)
-                event = _latest(con, task)
-                kind = classify(project, task, event, coding=self.coding)
+            active, waiting = _counts(con, self.project)
+            for kind, check in self._blocked(con):
                 if kind not in _KINDS and kind != "failure":
                     waiting += 1
-                if event:
-                    checks.append(self._check(con, Request(task, event, kind)))
+                if check:
+                    checks.append(check)
         return active, waiting, checks
+
+    def _reserved(self, checks: Iterable[Check]) -> bool:
+        lease = maintenance.read_json(self.root / "reservation.json")
+        return time.time() < _timestamp(lease, "until") and any(
+            item.request.event.id == lease.get("event") or item.status == "eligible"
+            for item in checks
+        )
 
     def status(self) -> dict[str, Any]:
         """Inspect admission without probing, spending an attempt or refreshing a lease."""
         active, waiting, checks = self._read()
-        lease = maintenance.read_json(self.root / "reservation.json")
-        due = any(item.status == "eligible" for item in checks)
-        probing = any(item.request.event.id == lease.get("event") for item in checks)
-        reserved = int(
-            active < self.limit and (due or probing) and time.time() < _timestamp(lease, "until")
-        )
+        reserved = int(active < self.limit and self._reserved(checks))
         return dict(
             workspace=self.project.workspace,
             project=self.project.key,

@@ -142,6 +142,19 @@ before relying on them.
 
 ## Coding queue maintenance
 
+Keep the same positive integer `WORKFLOW_WIP_LIMIT` in the exported environment
+of both `<project>-lore-dispatch` and `<project>-lore-maintenance` jobs (lowercase
+project key). Enso checks the owning job's limit again in the transaction that
+creates or resumes active work, including a handoff resumed by rule approval.
+If another job took the last slot or recovery reserved it, the command fails
+without creating a task or recording the approval. Dispatch can release the new
+Lore claim and maintenance can retry on a later tick. Existing unique references
+still return the original task for reconciliation.
+
+This guard applies to those two jobs. Direct operator actions and dependency
+completion can still change the active count. A full queue keeps running its
+existing work. It accepts new automated admissions once capacity returns.
+
 With the project's exported workflow environment, inspect
 `enso workflow queue APP --workspace team --coding --limit "$WORKFLOW_WIP_LIMIT"`.
 Add `--repair` for one maintenance action. The
