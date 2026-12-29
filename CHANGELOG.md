@@ -5,6 +5,8 @@ All notable changes to Enso are documented here, following
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-28
+
 ### Fixed
 
 - Long Claude chats and accumulated notifications no longer overflow the command
