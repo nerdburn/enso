@@ -151,6 +151,10 @@ class BaseProvider(ABC):
         root is stated explicitly.
         """
 
+    def chat_input(self, command: list[str]) -> tuple[list[str], bytes | None]:
+        """Split a chat launch into argv and optional stdin, leaving job commands alone."""
+        return command, None
+
     def parse_line(self, line: str) -> dict | None:
         """Parse one stdout line into a raw event, or None to skip it."""
         stripped = line.strip()

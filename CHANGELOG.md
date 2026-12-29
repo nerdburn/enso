@@ -11,6 +11,14 @@ All notable changes to Enso are documented here, following
   an upgrade, and restore the previous workflow per project. Multiple projects
   can share an agent. Optional release aliases resolve when pinned.
 
+## [0.9.1] - 2026-12-28
+
+### Fixed
+
+- Long Claude chats and accumulated notifications no longer overflow the command
+  line. Chat background context is bounded and a failed launch leaves it unread.
+  Custom Claude wrappers must forward standard input for chat turns.
+
 ## [0.9.0] - 2026-12-27
 
 ### Added

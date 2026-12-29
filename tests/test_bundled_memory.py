@@ -21,7 +21,7 @@ from conftest import load_job, script
 from enso import db, outbound, workspaces
 from enso.jobs import validate
 from enso.jobs.runner import JobRunner
-from enso.messages import HEADER, Message, render
+from enso.messages import HEADER
 from enso.runtime import ORIGIN_HEADER, Runtime
 from enso.transports import Turn
 from enso.transports.slack import THREAD_CONTEXT_HEADER, channel_access
@@ -56,20 +56,9 @@ def chat_prompt(text: str, *, background: bool = False, **fields) -> str:
         text=text,
         **fields,
     )
-    sent = Message(
-        1,
-        "2026-09-23T15:00:00+00:00",
-        "default",
-        "slack",
-        "C1",
-        None,
-        "Backup done.\n\nAll good.",
-        "job:default:x",
-        "sent",
-        None,
-        None,
-    )
-    block = render([sent]) if background else ""
+    block = ""
+    if background:
+        block = f"{HEADER}\n[2026-09-23 08:00] (job:default:x) Backup done.\n\nAll good."
     return Runtime.assemble_prompt(turn, background=block, rich=True)
 
 

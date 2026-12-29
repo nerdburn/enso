@@ -634,12 +634,18 @@ See [Heartbeat](heartbeat.md) for handling uncertainty and other external action
 Text comes from exactly one of the argument, `--file`, or stdin (`-`); files and stdin
 avoid having to shell-quote the message body.
 
-Every out-of-band send is recorded with its workspace, including failed sends. At the start
-of a turn, successful unread rows for that conversation and the turn's workspace are shown
-as `[Background messages]` and marked consumed. Within that workspace, a DM or Telegram
-chat hears everything sent to it; a channel thread hears sends to the channel itself and
-to that thread. Rows the turn's own agent sent in its workspace are retired when the turn
-ends; explicit sends owned by another workspace remain unread for that workspace.
+Every out-of-band send is recorded with its workspace, including failed sends. Within
+that workspace, a DM or Telegram chat hears sends to that chat. A channel thread hears
+sends to the channel itself and to that thread. Rows the turn's own agent sent in its
+workspace are retired when the turn ends. Explicit sends owned by another workspace
+remain unread for that workspace.
+
+Each chat turn includes the newest successful unread sends that fit in 32 KiB of
+`[Background messages]` (at most 64 sends), displayed oldest first. Earlier rows wait
+for later turns. If the newest send alone exceeds the budget, the prompt shows a marked
+excerpt. The complete text stays in `enso message list --json`. These limits apply only
+to background messages. Enso marks the included rows consumed on the first valid
+non-error provider event. A failed launch leaves them available for another turn.
 
 Changing a binding never reassigns outbox records. For example, after a chat changes from
 `work` to `personal`, unread `work` messages wait until that chat uses `work` again. A queued

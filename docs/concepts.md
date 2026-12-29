@@ -226,6 +226,10 @@ tables are reserved. See [Tables](cli.md#tables).
 4. The provider runs in the workspace, resuming its session when valid. Enso streams status,
    delivers the reply, and saves the validated session identity.
 
+Enso passes Claude chat prompts through standard input to avoid operating-system
+argument limits. A wrapper configured as the Claude executable must forward stdin
+through EOF. Scheduled jobs retain their existing command-line interface.
+
 See [Connections](connections.md), [session identity](configuration.md#session-identity),
 and [Slack formatting](cli.md#slack) for the boundary contracts.
 

@@ -26,7 +26,7 @@ if os.environ.get("FAKE_FAIL"):
     sys.stderr.write("fake: launch failed\n")
     sys.exit(2)
 
-prompt = args[args.index("--") + 1]
+prompt = args[args.index("--") + 1] if "--" in args else sys.stdin.buffer.read().decode()
 # Directives come from the user's own paragraph: a chat prompt opens with Enso's
 # origin block, while a job prompt is nothing but its own text.
 directive = prompt.rsplit("\n\n", 1)[-1]
