@@ -141,6 +141,14 @@ class ClaudeProvider(BaseProvider):
         cmd.extend(["--", prompt])
         return cmd
 
+    def chat_input(self, command: list[str]) -> tuple[list[str], bytes | None]:
+        # Claude -p reads plain text to EOF when no positional prompt is supplied.
+        # Job wrappers still forward the trailing -- PROMPT to remote workers.
+        if self.name != ClaudeProvider.name:  # Grok shares the stream format, not the CLI.
+            return super().chat_input(command)
+        assert command[-2] == "--"
+        return command[:-2], command[-1].encode()
+
     def parse_event(self, event: dict) -> list[StreamEvent]:
         events: list[StreamEvent] = []
         event_type = event.get("type", "")

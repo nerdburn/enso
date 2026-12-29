@@ -495,3 +495,10 @@ def test_opencode_clear_session_uses_the_cli_with_a_timeout(
     monkeypatch.setattr("enso.providers.opencode.subprocess.run", timeout)
     with pytest.raises(RuntimeError, match="session delete timed out after 10s"):
         provider.clear_session("abc", cwd)
+
+
+def test_grok_keeps_its_own_chat_prompt_argument():
+    provider = GrokProvider("grok")
+    cmd = provider.command("message", "model", "high", [])
+    assert provider.chat_input(cmd) == (cmd, None)
+    assert cmd[-1] == "--single=message"

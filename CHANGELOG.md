@@ -5,6 +5,12 @@ All notable changes to Enso are documented here, following
 
 ## [Unreleased]
 
+### Fixed
+
+- Long Claude chats and accumulated notifications no longer overflow the command
+  line. Chat background context is bounded and a failed launch leaves it unread.
+  Custom Claude wrappers must forward standard input for chat turns.
+
 ## [0.9.0] - 2026-12-27
 
 ### Added

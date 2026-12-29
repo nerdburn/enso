@@ -18,7 +18,7 @@ from typing import Any
 from . import connection_setup, db, messages, outbound, routing, usage
 from . import log as logctx
 from .config import Agent, Config, LiveConfig
-from .execution import terminate_process_tree
+from .execution import run_sync, spawn_process, terminate_process_tree
 from .formatting import format_elapsed, format_error, preview, split_text, status_text
 from .outbound import OutboundMessage
 from .providers import BaseProvider, StreamEvent, make_provider, stored_session_id_ok
@@ -134,6 +134,7 @@ class Running:
     action: str = STATUS_INITIAL_ACTION
     elapsed: int = 0
     process: Process | None = None
+    background_ids: tuple[int, ...] = ()
     task: asyncio.Task[Any] | None = None
     stopping: bool = False  # the user asked for the kill; its exit status is not an error
 
@@ -176,6 +177,7 @@ class Runtime:
         self._ingress: dict[str, _IngressState] = {}
         self._drains: dict[str, asyncio.Task[None]] = {}
         self._running: dict[str, Running] = {}
+        self._background_lock = asyncio.Lock()
         self._clearing: dict[str, asyncio.Future[None]] = {}
         self._selected: dict[str, tuple[str, str, Agent]] = {}
         self.ready_transports: set[str] = set()
@@ -706,17 +708,21 @@ class Runtime:
             await clearing
         agent, config = running.agent, running.config
         provider = self._provider(config, agent.provider)
-        background = await asyncio.to_thread(
-            messages.take_background,
-            self.paths,
-            turn.transport,
-            turn.channel,
-            None if turn.is_dm else turn.thread,
-            workspace=workspace,
-        )
-        prompt = self.assemble_prompt(
-            turn, background=messages.render(background), rich=reply.rich_format
-        )
+        # Serialize only selection and reservation, never provider execution. A
+        # failed or cancelled turn releases its unread rows when it leaves _running.
+        async with self._background_lock:
+            reserved = frozenset(i for run in self._running.values() for i in run.background_ids)
+            background = await asyncio.to_thread(
+                messages.read_background,
+                self.paths,
+                turn.transport,
+                turn.channel,
+                None if turn.is_dm else turn.thread,
+                workspace=workspace,
+                reserved=reserved,
+            )
+            running.background_ids = background.ids
+        prompt = self.assemble_prompt(turn, background=background.text, rich=reply.rich_format)
         log.info(
             "received %s from %s (%s) in %s len=%d files=%d background=%d",
             turn.transport,
@@ -725,7 +731,7 @@ class Runtime:
             conversation,
             len(turn.text),
             len(turn.files),
-            len(background),
+            len(background.ids),
         )
         if self.debug:
             log.debug("prompt:\n%s", prompt)
@@ -930,10 +936,12 @@ class Runtime:
             " (new)" if new_session else "",
             cwd,
         )
+        cmd, stdin = provider.chat_input(cmd)
         log.debug("command %s", logctx.redacted_command(cmd))
-        process = await asyncio.create_subprocess_exec(
+        process = await spawn_process(
             *cmd,
-            stdin=asyncio.subprocess.DEVNULL,
+            label=f"{provider.name} {conversation}",
+            stdin=asyncio.subprocess.PIPE if stdin is not None else asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT
             if provider.stderr_to_stdout()
@@ -959,8 +967,20 @@ class Runtime:
                 stored_id = stream.session_id
 
         try:
+            if stdin is not None:
+                # Queue the entire finite input and EOF. The asyncio transport flushes
+                # while we read both output pipes, even if the gate is waiting for a slot.
+                assert process.stdin is not None
+                process.stdin.write(stdin)
+                process.stdin.close()
             async with contextlib.aclosing(stream.read(process, debug=self.debug)) as events:
                 async for event in events:
+                    # Spawning a wrapper is not evidence that its provider started.
+                    if running.background_ids and event.kind != "error":
+                        await run_sync(
+                            messages.acknowledge_background, self.paths, running.background_ids
+                        )
+                        running.background_ids = ()
                     await persist_session()
                     if event.kind == "error":
                         if running.stopping:

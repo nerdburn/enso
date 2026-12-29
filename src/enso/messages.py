@@ -135,13 +135,32 @@ async def deliver(
     return await asyncio.to_thread(note, "sent", message_id)
 
 
-def take_background(
-    paths: Paths, transport: str, target: str, thread: str | None, *, workspace: str
-) -> list[Message]:
-    """Unread sends owned by the turn's workspace, marked consumed.
+BACKGROUND_BYTES = 32 * 1024
+BACKGROUND_ROWS = 64
+_CLIPPED = "… [truncated, see enso message list]"
 
-    ``thread`` None (a DM or Telegram chat) hears everything sent to the target;
-    a channel thread hears what was sent to the channel itself or to that thread.
+
+@dataclass(frozen=True)
+class Background:
+    """The exact rows included in a prompt, still unread until the provider starts."""
+
+    ids: tuple[int, ...]
+    text: str
+
+
+def read_background(
+    paths: Paths,
+    transport: str,
+    target: str,
+    thread: str | None,
+    *,
+    workspace: str,
+    reserved: frozenset[int] = frozenset(),
+) -> Background:
+    """Take the newest fitting suffix, presenting it in chronological order.
+
+    A channel-level send can match several concurrent threads. Skip rows another
+    turn is presenting, without changing durable state before a successful launch.
     """
     where = (
         "workspace = ? AND transport = ? AND target = ? AND status = 'sent' AND consumed_at IS NULL"
@@ -150,15 +169,43 @@ def take_background(
     if thread is not None:
         where += " AND (thread IS NULL OR thread = ?)"
         params.append(thread)
+    remaining = BACKGROUND_BYTES - len(HEADER.encode())
+    lines: list[str] = []
+    ids: list[int] = []
     with db.transaction(paths) as con:
-        rows = con.execute(f"SELECT * FROM messages WHERE {where} ORDER BY id", params).fetchall()
-        if rows:
-            marks = ",".join("?" * len(rows))
+        rows = con.execute(
+            f"SELECT id, created_at, source, text FROM messages WHERE {where} ORDER BY id DESC",
+            params,
+        )
+        for row in rows:
+            if row["id"] in reserved:
+                continue
+            when = datetime.fromisoformat(row["created_at"]).astimezone().strftime("%Y-%m-%d %H:%M")
+            line = f"\n[{when}] ({row['source']}) {row['text']}"
+            data = line.encode()
+            if len(data) > remaining:
+                if ids:
+                    break
+                # A single oversized send must not prevent the backlog draining.
+                line = data[: remaining - len(_CLIPPED.encode())].decode(errors="ignore") + _CLIPPED
+            lines.append(line)
+            ids.append(row["id"])
+            remaining -= len(data)
+            if remaining <= 0 or len(ids) == BACKGROUND_ROWS:
+                break
+    return Background(tuple(reversed(ids)), HEADER + "".join(reversed(lines)) if lines else "")
+
+
+def acknowledge_background(paths: Paths, ids: tuple[int, ...]) -> None:
+    """Acknowledge only the bounded snapshot, never messages sent during launch."""
+    if ids:
+        marks = ",".join("?" * len(ids))
+        with db.transaction(paths) as con:
             con.execute(
-                f"UPDATE messages SET consumed_at = ? WHERE id IN ({marks})",
-                (db.now(), *[row["id"] for row in rows]),
+                "UPDATE messages SET consumed_at = ? WHERE consumed_at IS NULL "
+                f"AND id IN ({marks})",
+                (db.now(), *ids),
             )
-    return [_message(row) for row in rows]
 
 
 def consume_own(paths: Paths, source: str, *, workspace: str) -> None:
@@ -180,14 +227,3 @@ def list_messages(paths: Paths, limit: int, *, workspace: str | None = None) -> 
             f"SELECT * FROM messages {where} ORDER BY id DESC LIMIT ?", params
         ).fetchall()
     return [_message(row) for row in rows]
-
-
-def render(found: list[Message]) -> str:
-    """The ``[Background messages]`` block for a prompt; empty when there is nothing."""
-    if not found:
-        return ""
-    lines = [HEADER]
-    for message in found:
-        when = datetime.fromisoformat(message.created_at).astimezone().strftime("%Y-%m-%d %H:%M")
-        lines.append(f"[{when}] ({message.source}) {message.text}")
-    return "\n".join(lines)
