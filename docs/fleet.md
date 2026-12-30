@@ -143,7 +143,27 @@ workers, internal questions and signoff.
 Enrollment alone manages no workflow files. The operator keeps private releases
 in `$ENSO_FLEET_DIR/workflows/releases/NAME/` (default
 `~/.config/enso/fleet/workflows/releases/NAME/`). Use a new name for every
-revision. Each folder contains top-level UTF-8 shell or Python scripts and a
+revision. To create a release from a local directory, explicitly list each reviewed
+script. The directory can be outside Git. For example, after `enso fleet init`,
+run the following with your own filenames.
+
+```sh
+enso fleet package coding-1 --from ./workflow --script build.sh --script review.py
+```
+
+`--from` selects the source directory. Each required `--script` value names
+one top-level file. Repeat the option for additional files. Only the listed
+scripts are included. Files must be owned by the current user, regular and
+unlinked. Check them for private content before packaging. `--enso X.Y.Z`
+sets the exact required runtime version and defaults to the operator CLI
+version. Override it when preparing for a different target.
+
+The command checks syntax, records checksums and writes a new release under
+`workflows/releases/`. It refuses existing names, including aliases.
+`--json` reports the release name, required Enso version and manifest digest.
+No host, assignment or alias changes. Review the package before pinning it.
+
+Each folder contains top-level UTF-8 shell or Python scripts and a
 `manifest.json` with this shape. Substitute the reviewed script's actual
 lowercase SHA-256 hex digest.
 

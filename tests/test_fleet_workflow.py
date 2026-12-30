@@ -6,7 +6,7 @@ import sqlite3
 import pytest
 from typer.testing import CliRunner
 
-from enso import fleet, fleet_target, fleet_workflow
+from enso import __version__, fleet, fleet_target, fleet_workflow
 from enso.cli import app
 
 
@@ -228,6 +228,62 @@ def test_adopting_policy_alone_preserves_script_rollback(project):
     cli("rollback", "iris", "--apply")
     assert (project / "go.sh").read_text() == "echo local"
     assert env.read_text() == "WORKFLOW_MERGED_TICKETS=on"
+
+
+def test_package_without_git_captures_only_requested_scripts(project, tmp_path):
+    source = tmp_path / "reviewed"
+    source.mkdir()
+    (source / "go.sh").write_text('echo "new"\n')
+    (source / "helper.py").write_bytes(b"pass\r\n")
+    (source / "private.py").write_text("raise SystemExit()")
+    (source / ".env").write_text("PRIVATE=yes")
+    before = fleet_workflow.assignments(fleet.inventory()["iris"])
+    args = ["--from", str(source), "--script", "go.sh", "--script", "helper.py"]
+    receipt = cli("package", "fresh", *args, "--enso", "0.9.0")
+    assert before == fleet_workflow.assignments(fleet.inventory()["iris"])
+    assert (project / "go.sh").read_text() == "echo local"
+    folder = fleet.directory() / "workflows/releases/fresh"
+    assert {p.name for p in folder.iterdir()} == {"manifest.json", "go.sh", "helper.py"}
+    assert (folder / "helper.py").read_bytes() == b"pass\r\n"
+    assert cli("package", "another", *args)["enso"] == __version__
+    (source / "go.sh").write_text("echo edited")
+    cli("package", "fresh", *args, error=True)
+    assert pin("fresh")["sha256"] == receipt["sha256"]
+    assert (
+        cli("upgrade", "iris", "--apply", "--adopt", cli("upgrade", "iris")["review"])["installed"]
+        == "fresh"
+    )
+    assert (project / "go.sh").read_text() == 'echo "new"\n'
+
+
+def test_package_rejects_unsafe_or_partial_releases(project, tmp_path):
+    source = tmp_path / "reviewed"
+    source.mkdir()
+    (source / "ok.py").write_text("pass")
+    (source / "oops.sh").write_text("if then")
+    (source / "oops.py").write_text("invalid !")
+    (source / "alias.py").symlink_to(source / "ok.py")
+    (source / "large.py").write_bytes(b" " * fleet_target.MAX_SIZE)
+    args = ["--from", str(source), "--script", "ok.py"]
+    for key in (
+        "alias.py",
+        "../ok.py",
+        "ok.py",
+        "oops.sh",
+        "oops.py",
+        "private.env",
+        "missing.py",
+        "large.py",
+    ):
+        cli("package", "bad", *args, "--script", key, error=True)
+    cli("package", "bad", *args, "--enso", "latest", error=True)
+    cli("package", "../bad", *args, error=True)
+    root = fleet.directory() / "workflows"
+    assert not (root / "releases/bad").exists()
+    (root / "aliases").mkdir()
+    (root / "aliases/bad").write_text("coding-1")
+    cli("package", "bad", *args, error=True)
+    assert not (root / "releases/bad").exists()
 
 
 def test_prepare_queue_uses_only_verified_local_scripts_and_never_changes_pins(project):

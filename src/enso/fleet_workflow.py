@@ -10,7 +10,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from . import fleet
+from . import __version__, fleet, locks
 from . import fleet_target as target
 
 
@@ -178,8 +178,6 @@ def pin(agent: fleet.Agent, workspace: str, project: str, release: str) -> dict[
 
 def prepare_queue(source: str, name: str) -> dict[str, Any]:
     """Build a private successor from an exact release without touching inventory or pins."""
-    from . import __version__, locks
-
     if not fleet.NAME.fullmatch(source) or not fleet.NAME.fullmatch(name):
         raise ValueError("expected two release names")
     root = fleet.directory() / "workflows"
@@ -201,11 +199,48 @@ def prepare_queue(source: str, name: str) -> dict[str, Any]:
     scripts["queue_health.py"] = (
         Path(__file__).parent / "bundled/coding/queue-adapter"
     ).read_text()
+    return {"source": source, **_store_release(name, __version__, scripts)}
+
+
+def package_workflow(
+    name: str, source: Path, filenames: list[str], version: str = __version__
+) -> dict[str, str]:
+    """Package only reviewed filenames, independent of the source's version control."""
+    if not fleet.NAME.fullmatch(name):
+        raise ValueError("invalid workflow release name")
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+        raise ValueError("expected an exact Enso version")
+    if not 1 <= len(filenames) <= 64 or len(set(filenames)) != len(filenames):
+        raise ValueError("expected 1 to 64 distinct workflow scripts")
+    if not source.is_dir() or source.is_symlink():
+        raise ValueError("expected a workflow source directory, not a link")
+    folder = source.resolve(strict=True)
+    scripts = {}
+    remaining = target.MAX_SIZE
+    for key in sorted(filenames):
+        target.filename(key)
+        body = target.read(folder / key, remaining)
+        if body is None:
+            raise ValueError(f"missing workflow script: {key}")
+        remaining -= len(body)
+        scripts[key] = body.decode()
+    return _store_release(name, version, scripts)
+
+
+def _store_release(name: str, version: str, scripts: dict[str, str]) -> dict[str, str]:
+    """Validate the captured bytes and publish the complete directory in one rename."""
+    root = fleet.directory() / "workflows"
+    releases = root / "releases"
+    if root.is_symlink() or releases.is_symlink() or (root / "aliases").is_symlink():
+        raise ValueError("unsafe workflow directory")
     files = {key: target.digest(text.encode()) for key, text in scripts.items()}
     if sum(len(text.encode()) for text in scripts.values()) > target.MAX_SIZE:
-        raise ValueError("updated workflow is too large")
+        raise ValueError("workflow exceeds the size limit")
     dest = releases / name
-    receipt = dict(format=1, version=name, enso=__version__, files=files)
+    receipt = dict(format=1, version=name, enso=version, files=files)
+    fleet.directory().mkdir(mode=0o700, parents=True, exist_ok=True)
+    root.mkdir(mode=0o700, exist_ok=True)
+    releases.mkdir(mode=0o700, exist_ok=True)
     try:
         fd = locks.acquire(fleet.directory() / "inventory.lock")
     except BlockingIOError:
@@ -217,14 +252,15 @@ def prepare_queue(source: str, name: str) -> dict[str, Any]:
             staging = Path(tmp)
             for key, text in scripts.items():
                 target.check_script(key, text.encode())
-                (staging / key).write_bytes(text.encode())
+                fleet.maintenance.write_bytes(staging / key, text.encode())
             fleet.maintenance.write_json(staging / "manifest.json", receipt)
+            if (staging / "manifest.json").stat().st_size > 16384:
+                raise ValueError("workflow manifest exceeds the size limit")
             staging.rename(dest)
     finally:
         os.close(fd)
     return dict(
-        source=source,
         release=name,
-        enso=__version__,
+        enso=version,
         sha256=target.digest((dest / "manifest.json").read_bytes()),
     )

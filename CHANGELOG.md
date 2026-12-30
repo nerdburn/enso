@@ -5,6 +5,11 @@ All notable changes to Enso are documented here, following
 
 ## [Unreleased]
 
+### Added
+
+- Build a private workflow release directly from selected local scripts with
+  `enso fleet package`, even when the source directory is outside Git.
+
 ## [0.10.1] - 2026-12-29
 
 ### Fixed

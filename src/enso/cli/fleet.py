@@ -1,11 +1,12 @@
 """Optional laptop-side fleet commands. No fleet inventory is read at import time."""
 
 import subprocess
-from typing import Any, NoReturn
+from pathlib import Path
+from typing import Annotated, Any, NoReturn
 
 import typer
 
-from .. import fleet, fleet_workflow, maintenance
+from .. import __version__, fleet, fleet_workflow, maintenance
 from .common import JSON_FLAG, columns, echo_json, fail
 
 fleet_app = typer.Typer(
@@ -282,6 +283,23 @@ def pin(
     try:
         with fleet.editing() as agents:
             show(fleet_workflow.pin(agents[name], workspace, project, release), as_json)
+    except ERRORS as exc:
+        error(exc, as_json)
+
+
+@fleet_app.command("package")
+def package_workflow(
+    name: str,
+    source: Annotated[Path, typer.Option("--from", help="Directory containing reviewed scripts.")],
+    script: Annotated[
+        list[str], typer.Option("--script", help="Script basename. Repeat for each file.")
+    ],
+    version: str = typer.Option(__version__, "--enso", help="Exact target Enso version."),
+    as_json: bool = JSON_FLAG,
+) -> None:
+    """Build a private workflow release locally without pinning or deploying it."""
+    try:
+        show(fleet_workflow.package_workflow(name, source, script, version), as_json)
     except ERRORS as exc:
         error(exc, as_json)
 

@@ -14,8 +14,11 @@ the same Enso version without these tools.
 | Project directory | PROJECT.md controls workflow stages and checks. workflow.env supplies the scripts. A render can replace both, so keep overrides in the private source configuration. |
 | Enso configuration | Use [configuration commands](configuration.md) for native settings. The uppercase preset variables below belong to the coding integration and are not Enso config keys. |
 
-In the companion provisioning checkout, run `lib/workflow.sh <conf>` on
-the target to render a standard project. Inspect changes before rendering an
+Use [fleet packaging](fleet.md#versioned-project-workflows) to build a private
+script release from reviewed files without a Git checkout. Keep the preset,
+credentials, templates, stage instructions and project configuration separate.
+For installations using the private provisioning scripts, run
+`lib/workflow.sh <conf>` on the target to render a standard project. Inspect changes before rendering an
 existing project. Changed definitions can invalidate accepted evidence.
 A fresh render leaves jobs and the project disabled. A repeat render preserves
 activation. Fleet upgrade alone leaves settings, jobs, launchers, prompts
