@@ -46,6 +46,109 @@ still apply. Native `jobs.mute_alerts` defaults to an empty list and
 `heartbeat.thread_diagnostics` defaults to true. See [native settings](configuration.md)
 before retiring local startup overrides.
 
+## Review iOS evidence
+
+For a targeted simulator run, a QA operator can compare a GitHub Actions
+artifact against the approved brief. Run this on the manager, outside the
+candidate checkout, with an authenticated `gh` CLI that can read the pull
+request, repository contents, Actions jobs and artifacts on GitHub.com.
+
+```sh
+enso workflow ios-evidence ~/private/qa/brief.json --run 42 --attempt 2 --json
+```
+
+This is an optional, read-only pilot. It never starts CI, resumes a task,
+changes signoff or authorizes a merge. Existing workflows are unchanged.
+A reviewer must inspect the actual assertions, synthetic staging data and
+sanitized screenshots. Verify hardware behavior separately and require the
+full regression suite on the final candidate before integration.
+
+### Reviewed inputs
+
+Keep the brief outside the candidate checkout. Take the repository, PR
+number and full head SHA from Publish. Use the Git **blob** SHA of the
+reviewed workflow file from a trusted revision. For example, run
+`git rev-parse 'APPROVED_COMMIT:.github/workflows/native.yml'` in a trusted
+clone after reviewing the job, dependencies and report producer. Do not
+adopt a new digest from an unreviewed PR. The producer must be isolated
+from candidate code and credentials. The checker cannot establish whether
+a test made a truthful assertion or a screenshot shows the right screen.
+
+The following private brief illustrates the required fields. Replace the
+sample IDs, digests, fixture version and exact job and test step names.
+
+```json
+{
+  "repo": "example/mobile", "pr": 18, "task": "APP-8",
+  "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "workflow": "native.yml",
+  "workflow_blob": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "job": "Simulator", "step": "Journeys",
+  "mode": "bundled", "app_id": "example.test", "fixture": "seed-v1",
+  "cases": {"login": ["signed-in"], "open": ["target", "back"]}
+}
+```
+
+Use `bundled` for an app with JavaScript bundled from the candidate and
+`native` for a native app without JavaScript. Development clients and OTA
+updates are outside this pilot. Each journey has a nonempty list of unique
+assertion IDs. Use letters, digits, dots, hyphens and underscores for IDs,
+starting with a letter or digit, up to 128 characters. The same rules apply
+to task, app and fixture IDs. Use a top-level workflow filename ending in
+`.yml` or `.yaml` with letters, digits, underscores or hyphens in its stem.
+
+### Evidence from the Mac job
+
+Use a same-repository push or manual dispatch on the published PR head.
+The reviewed job must record the actual checkout, capture a sanitized
+final screenshot per journey, and publish one private ZIP artifact named
+`enso-ios-RUN_ID-ATTEMPT-JOB_ID`. Use numeric GitHub IDs, including the
+job ID for that attempt. For the example run and job 81, the artifact is
+`enso-ios-42-2-81`. Include `login.png`, `open.png` and this `report.json`
+at the archive root. Save only synthetic test results with no credentials,
+personal data or direct download URLs. Start with seven-day retention.
+
+```json
+{
+  "repo": "example/mobile", "pr": 18, "task": "APP-8",
+  "checkout_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "js_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "run_id": 42, "attempt": 2, "job_id": 81,
+  "mode": "bundled", "app_id": "example.test", "fixture": "seed-v1",
+  "device": "iPhone simulator", "os": "18", "xcode": "16",
+  "configuration": "Release", "runner": "hosted Mac", "cache": "cold",
+  "cases": {
+    "login": {"signed-in": "passed"},
+    "open": {"target": "passed", "back": "passed"}
+  }
+}
+```
+
+The bundled app must report the loaded `js_sha`. Omit it for native apps.
+Report exactly the reviewed journeys and assertions as `passed` or `failed`.
+Collect evidence even if a test fails. Keep the brief and report each
+within 128 KiB, each screenshot within 8 MiB and the ZIP within 32 MiB.
+
+### Interpret the result
+
+Enso checks the open PR, latest attempt of the specified run, workflow
+blob, named job and step, and the [GitHub artifact digest and expiry](https://docs.github.com/en/rest/actions/artifacts).
+It reads the report and checks PNG file boundaries in memory. It rechecks
+the run attempt and PR head after download. GitHub listings over 100 jobs
+or artifacts are unsupported. Review the run link before taking action.
+
+| Status | Meaning and next action |
+| --- | --- |
+| `review` | Evidence is ready for human inspection. Check the images and observations against the brief. |
+| `failed` | The report names failed journeys. Reproduce the issue and distinguish an app defect from a fixture problem. |
+| `pending` | The run has not finished. Check again later without occupying a worker. |
+| `blocked` | Proof is incomplete, stale, inaccessible or inconsistent. Resolve the indicated issue before retrying. |
+
+Only `review` exits 0. The other statuses exit 1. With `--json`, the result
+includes `status` and either a safe `reason` for a block or `task`, `head`
+and the GitHub attempt `url`. The `journeys` array contains all cases for
+review or just the failures. Any head change needs a fresh brief and proof.
+
 ## Coding preset readiness
 
 The companion coding preset reads these operator settings for

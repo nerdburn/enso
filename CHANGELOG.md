@@ -7,6 +7,8 @@ All notable changes to Enso are documented here, following
 
 ### Added
 
+- Inspect targeted simulator evidence for a published PR head with
+  `enso workflow ios-evidence`. The optional check leaves decisions with QA.
 - Build a private workflow release directly from selected local scripts with
   `enso fleet package`, even when the source directory is outside Git.
 

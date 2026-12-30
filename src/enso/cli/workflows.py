@@ -423,3 +423,24 @@ def asset(name: str, as_json: bool = JSON_FLAG) -> None:
         echo_json({"name": name, "source": script})
     else:
         typer.echo(script, nl=False)
+
+
+@workflow_app.command("ios-evidence")
+def ios_evidence(
+    brief: Path,
+    run: int = typer.Option(..., "--run"),
+    attempt: int = typer.Option(..., "--attempt"),
+    as_json: bool = JSON_FLAG,
+) -> None:
+    """Check one iOS run against a reviewed brief for manual QA."""
+    from .. import ios_evidence as evidence
+
+    result = evidence.check(brief, run, attempt)
+    if as_json:
+        echo_json(result)
+    else:
+        typer.echo(f"{result['status']}: {result.get('reason') or result.get('url')}")
+        if result.get("journeys"):
+            typer.echo(", ".join(result["journeys"]))
+    if result["status"] != "review":
+        raise typer.Exit(1)

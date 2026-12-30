@@ -1,0 +1,234 @@
+"""Verify targeted native evidence with a fake GitHub API and real in-memory ZIPs."""
+
+import base64
+import hashlib
+import io
+import json
+import subprocess
+import zipfile
+from types import SimpleNamespace
+
+import pytest
+from typer.testing import CliRunner
+
+from enso import ios_evidence as evidence
+from enso.cli import app
+
+HEAD = "a" * 40
+BLOB = "b" * 40
+REPO = "example/mobile"
+PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+)
+
+
+@pytest.fixture
+def api(tmp_path, monkeypatch, enso_home):
+    common = dict(
+        repo=REPO, pr=18, task="APP-8", fixture="seed-v1", app_id="example.test", mode="bundled"
+    )
+    brief = dict(
+        **common,
+        head=HEAD,
+        workflow="native.yml",
+        workflow_blob=BLOB,
+        job="Simulator",
+        step="Journeys",
+        cases={"login": ["signed-in"], "open": ["target", "back"]},
+    )
+    path = tmp_path / "review.json"
+    path.write_text(json.dumps(brief))
+    report = dict(
+        **common,
+        checkout_sha=HEAD,
+        js_sha=HEAD,
+        run_id=42,
+        attempt=2,
+        job_id=81,
+        device="phone",
+        os="18",
+        xcode="16",
+        configuration="Release",
+        runner="mac",
+        cache="cold",
+        cases={"login": {"signed-in": "passed"}, "open": {"target": "passed", "back": "passed"}},
+    )
+    pr = dict(state="open", head={"repo": {"full_name": REPO}, "sha": HEAD})
+    workflow = dict(type="file", sha=BLOB)
+    success = dict(status="completed", conclusion="success")
+    run = dict(
+        **success,
+        id=42,
+        event="push",
+        repository={"full_name": REPO},
+        head_repository={"full_name": REPO},
+        run_attempt=2,
+        head_sha=HEAD,
+        path=".github/workflows/native.yml",
+    )
+    job = dict(
+        **success,
+        name="Simulator",
+        id=81,
+        head_sha=HEAD,
+        run_id=42,
+        steps=[dict(**success, name="Journeys")],
+    )
+    artifact = dict(
+        id=71, name="enso-ios-42-2-81", expired=False, expires_at="2099-04-01T00:00:00Z"
+    )
+    images = {"login.png": PNG, "open.png": PNG}
+    calls = []
+
+    def get(endpoint):
+        calls.append(endpoint)
+        assert endpoint.startswith("repos/example/mobile/")
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as archive:
+            archive.writestr("report.json", json.dumps(report))
+            for name, data in images.items():
+                archive.writestr(name, data)
+        data = buf.getvalue()
+        if endpoint.endswith("/zip"):
+            assert endpoint.endswith("/actions/artifacts/71/zip")
+            return data
+        entries = {
+            "pulls/18": pr,
+            "actions/runs/42": run,
+            f"contents/.github/workflows/native.yml?ref={HEAD}": workflow,
+            "actions/runs/42/attempts/2/jobs?per_page=100": dict(total_count=1, jobs=[job]),
+            "actions/runs/42/artifacts?per_page=100": dict(
+                total_count=1,
+                artifacts=[
+                    {
+                        "digest": "sha256:" + hashlib.sha256(data).hexdigest(),
+                        "size_in_bytes": len(data),
+                        **artifact,
+                    }
+                ],
+            ),
+        }
+        return json.dumps(entries[endpoint.removeprefix("repos/example/mobile/")]).encode()
+
+    monkeypatch.setattr(evidence, "_get", get)
+    return SimpleNamespace(
+        path=path,
+        pr=pr,
+        run=run,
+        job=job,
+        artifact=artifact,
+        report=report,
+        workflow=workflow,
+        images=images,
+        calls=calls,
+        get=get,
+    )
+
+
+def invoke(api, status):
+    result = CliRunner().invoke(
+        app, ["workflow", "ios-evidence", str(api.path), "--run", "42", "--attempt", "2", "--json"]
+    )
+    assert result.exit_code == (0 if status == "review" else 1), result.output
+    response = json.loads(result.stdout)
+    assert response["status"] == status, response
+    return response
+
+
+def test_review_only(api):
+    assert invoke(api, "review") == dict(
+        status="review",
+        url="https://github.com/example/mobile/actions/runs/42/attempts/2",
+        head=HEAD,
+        task="APP-8",
+        journeys=["login", "open"],
+    )
+    assert sum(path.endswith("/pulls/18") for path in api.calls) == 2
+
+
+@pytest.mark.parametrize(
+    ("part", "key", "wrong"),
+    [
+        ("pr", "state", "closed"),
+        ("run", "run_attempt", 3),
+        ("run", "head_sha", BLOB),
+        ("run", "head_repository", {"full_name": "other/mobile"}),
+        ("run", "event", "pull_request"),
+        ("workflow", "sha", HEAD),
+        ("run", "path", ".github/workflows/other.yml"),
+        ("job", "name", "Lint"),
+        ("job", "steps", []),
+        ("job", "conclusion", "neutral"),
+        ("job", "steps", [{"name": "Journeys", "status": "completed", "conclusion": "skipped"}]),
+        ("artifact", "digest", "sha256:wrong"),
+        ("artifact", "expired", True),
+        ("artifact", "expires_at", "2020-01-01T00:00:00Z"),
+        ("artifact", "name", "enso-ios-42-1-81"),
+        ("report", "checkout_sha", BLOB),
+        ("report", "js_sha", BLOB),
+        ("report", "task", "APP-7"),
+        ("report", "fixture", "other"),
+        ("report", "attempt", 1),
+        ("report", "cases", {}),
+        ("report", "cases", {"login": {"signed-in": "passed"}}),
+        ("images", "open.png", b"truncated"),
+    ],
+)
+def test_holds_wrong_or_incomplete_proof(api, part, key, wrong):
+    getattr(api, part)[key] = wrong
+    invoke(api, "blocked")
+
+
+def test_distinguishes_test_failure_from_infrastructure(api):
+    api.job["conclusion"] = api.run["conclusion"] = "failure"
+    invoke(api, "blocked")
+    api.report["cases"]["open"]["back"] = "failed"
+    assert invoke(api, "failed")["journeys"] == ["open"]
+    api.report["cases"]["open"]["back"] = "skipped"
+    invoke(api, "blocked")
+
+
+def test_pending_does_not_download(api):
+    api.run.update(status="in_progress", conclusion=None)
+    invoke(api, "pending")
+    assert not any("artifacts" in path for path in api.calls)
+
+
+@pytest.mark.parametrize("changed", ["head", "attempt"])
+def test_invalidate_during_download(api, monkeypatch, changed):
+    def get(endpoint):
+        data = api.get(endpoint)
+        if endpoint.endswith("/zip"):
+            if changed == "head":
+                api.pr["head"]["sha"] = BLOB
+            else:
+                api.run["run_attempt"] += 1
+        return data
+
+    monkeypatch.setattr(evidence, "_get", get)
+    invoke(api, "blocked")
+
+
+def test_bad_brief_no_requests_and_no_echo(api):
+    api.path.write_text('{"repo":"private","repo":"secret"}')
+    result = invoke(api, "blocked")
+    assert not api.calls and "secret" not in str(result)
+
+
+def test_access_error_is_sanitized(monkeypatch):
+    def run(args, **kwargs):
+        assert args == [
+            "gh",
+            "api",
+            "--hostname",
+            "github.com",
+            "--method",
+            "GET",
+            "repos/example/mobile",
+        ]
+        raise subprocess.CalledProcessError(1, args, stderr=b"secret")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(evidence.EvidenceError, match="GitHub read failed") as exc:
+        evidence._get("repos/example/mobile")
+    assert "secret" not in str(exc.value)
