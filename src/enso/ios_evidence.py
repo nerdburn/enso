@@ -1,5 +1,6 @@
 """Read-only review of targeted iOS evidence for one published PR head."""
 
+import base64
 import hashlib
 import io
 import json
@@ -10,10 +11,15 @@ import zlib
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
+
+import yaml
 
 MAX_ARCHIVE = 32 * 1024 * 1024
 MAX_JSON = 128 * 1024
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
+REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_][A-Za-z0-9._-]*")
+WORKFLOW = re.compile(r"[A-Za-z0-9_-]+\.ya?ml")
 SHA = re.compile(r"[0-9a-f]{40}")
 Record = dict[str, Any]
 
@@ -39,7 +45,7 @@ def _object(data: bytes) -> Record:
     return parsed
 
 
-def _get(endpoint: str) -> bytes:
+def _get(endpoint: str, *, optional_file: bool = False) -> bytes:
     """Keep authentication in gh and raw diagnostics out of task reports."""
     try:
         return subprocess.run(
@@ -50,7 +56,14 @@ def _get(endpoint: str) -> bytes:
             check=True,
             timeout=30,
         ).stdout
-    except OSError, subprocess.SubprocessError:
+    except (OSError, subprocess.SubprocessError) as exc:
+        if (
+            optional_file
+            and isinstance(exc, subprocess.CalledProcessError)
+            and exc.stdout
+            and str(_object(exc.stdout).get("status")) == "404"
+        ):
+            return b"{}"
         raise EvidenceError(
             "GitHub read failed. Check gh, access and artifact availability"
         ) from None
@@ -62,7 +75,7 @@ def _brief(path: Path) -> Record:
     require(len(data) <= MAX_JSON, "Brief too large")
     brief = _object(data)
     require(
-        re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_][A-Za-z0-9._-]*", brief["repo"]),
+        REPO.fullmatch(brief["repo"]),
         "Invalid repository",
     )
     require(type(brief["pr"]) is int and brief["pr"] > 0, "Invalid PR")
@@ -70,7 +83,7 @@ def _brief(path: Path) -> Record:
         SHA.fullmatch(brief["head"]) and SHA.fullmatch(brief["workflow_blob"]),
         "Expected full head and workflow blob SHAs",
     )
-    require(re.fullmatch(r"[A-Za-z0-9_-]+\.ya?ml", brief["workflow"]), "Invalid workflow filename")
+    require(WORKFLOW.fullmatch(brief["workflow"]), "Invalid workflow filename")
     require(brief["mode"] in ("bundled", "native"), "Expected bundled or native build")
     for field in ("task", "fixture", "app_id"):
         require(ID.fullmatch(brief[field]), "Invalid task, fixture or app ID")
@@ -123,11 +136,11 @@ def _one(endpoint: str, key: str, name: str) -> Record:
         isinstance(items, list) and len(items) == page["total_count"], "Incomplete GitHub listing"
     )
     matches = [row for row in items if row["name"] == name]
-    require(len(matches) == 1, f"Expected one matching entry in {key}")
+    require(len(matches) == 1, f"Expected one matching entry in {key} for this attempt")
     return matches[0]
 
 
-def _archive(base: str, run_id: int, attempt: int, job_id: int) -> bytes:
+def _artifact(base: str, run_id: int, attempt: int, job_id: int) -> Record:
     artifact = _one(
         f"{base}/actions/runs/{run_id}/artifacts",
         "artifacts",
@@ -142,6 +155,12 @@ def _archive(base: str, run_id: int, attempt: int, job_id: int) -> bytes:
         0 < artifact["size_in_bytes"] <= MAX_ARCHIVE and type(artifact["id"]) is int,
         "Invalid artifact size or ID",
     )
+    require(re.fullmatch("sha256:[0-9a-f]{64}", artifact["digest"]), "Missing artifact digest")
+    return artifact
+
+
+def _archive(base: str, run_id: int, attempt: int, job_id: int) -> bytes:
+    artifact = _artifact(base, run_id, attempt, job_id)
     data = _get(f"{base}/actions/artifacts/{artifact['id']}/zip")
     require(
         len(data) == artifact["size_in_bytes"]
@@ -202,6 +221,30 @@ def _failures(archive: zipfile.ZipFile, brief: Record, report: Record) -> list[s
     return failures
 
 
+def _job(
+    base: str, run_id: int, attempt: int, head: str, job_name: str, step_name: str
+) -> tuple[Record, Record]:
+    job = _one(f"{base}/actions/runs/{run_id}/attempts/{attempt}/jobs", "jobs", job_name)
+    require(
+        job["head_sha"] == head and job["run_id"] == run_id and type(job["id"]) is int,
+        "Job mismatch",
+    )
+    require(
+        job["status"] == "completed"
+        and job["conclusion"] in ("failure", "success")
+        and job["steps"],
+        "Native job unavailable or skipped",
+    )
+    steps = [step for step in job["steps"] if step["name"] == step_name]
+    require(
+        len(steps) == 1
+        and steps[0]["status"] == "completed"
+        and steps[0]["conclusion"] in ("success", "failure"),
+        "Required test step absent or skipped",
+    )
+    return job, steps[0]
+
+
 def inspect(path: Path, run_id: int, attempt: int) -> Record:
     """Check one latest attempt. No task, signoff or merge state changes."""
     require(run_id > 0 and attempt > 0, "Expected a positive run ID and attempt")
@@ -218,24 +261,7 @@ def inspect(path: Path, run_id: int, attempt: int) -> Record:
     result = dict(task=brief["task"], head=brief["head"], url=link)
     if run["status"] != "completed":
         return dict(result, status="pending")
-    job = _one(f"{base}/actions/runs/{run_id}/attempts/{attempt}/jobs", "jobs", brief["job"])
-    require(
-        job["head_sha"] == brief["head"] and job["run_id"] == run_id and type(job["id"]) is int,
-        "Job mismatch",
-    )
-    require(
-        job["status"] == "completed"
-        and job["conclusion"] in ("failure", "success")
-        and job["steps"],
-        "Native job unavailable or skipped",
-    )
-    steps = [step for step in job["steps"] if step["name"] == brief["step"]]
-    require(
-        len(steps) == 1
-        and steps[0]["status"] == "completed"
-        and steps[0]["conclusion"] in ("success", "failure"),
-        "Required test step absent or skipped",
-    )
+    job, step = _job(base, run_id, attempt, brief["head"], brief["job"], brief["step"])
     data = _archive(base, run_id, attempt, job["id"])
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         report = _report(archive, brief, run_id, attempt, job["id"])
@@ -248,7 +274,7 @@ def inspect(path: Path, run_id: int, attempt: int) -> Record:
     if failed:
         return dict(result, status="failed", journeys=failed)
     require(
-        steps[0]["conclusion"] == job["conclusion"] == run["conclusion"] == "success",
+        step["conclusion"] == job["conclusion"] == run["conclusion"] == "success",
         "Run or job did not pass",
     )
     return dict(result, status="review", journeys=list(brief["cases"]))
@@ -276,3 +302,118 @@ def check(path: Path, run_id: int, attempt: int) -> Record:
             "status": "blocked",
             "reason": "Missing or malformed brief, GitHub record or evidence",
         }
+
+
+def _workflow_file(base: str, workflow: str, sha: str) -> Record:
+    response = _object(
+        _get(f"{base}/contents/.github/workflows/{workflow}?ref={sha}", optional_file=True)
+    )
+    if response:
+        require(
+            response["type"] == "file" and SHA.fullmatch(response["sha"]), "Invalid workflow file"
+        )
+    return response
+
+
+def _missing_env(source: Record, job_name: str, keys: list[str]) -> list[str]:
+    """Inspect declarations only. Never expand expressions or return their values."""
+    require(source["encoding"] == "base64", "Workflow source unavailable")
+    body = base64.b64decode(source["content"])
+    require(len(body) <= MAX_JSON, "Workflow source is too large")
+    require(
+        not any(isinstance(token, yaml.AliasToken) for token in yaml.scan(body)),
+        "Review workflow YAML aliases manually",
+    )
+    workflow = yaml.safe_load(body)
+    jobs = [job for key, job in workflow["jobs"].items() if job.get("name", key) == job_name]
+    require(len(jobs) == 1, "Expected one matching job in the workflow definition")
+    env = {**workflow.get("env", {}), **jobs[0].get("env", {})}
+    return [key for key in keys if not str(env.get(key) or "").strip()]
+
+
+def _latest(base: str, repo: str, head: str, workflow: str) -> Record | None:
+    page = _object(_get(f"{base}/actions/runs?head_sha={head}&per_page=100"))
+    rows = page["workflow_runs"]
+    require(len(rows) == page["total_count"], "Incomplete run listing")
+    matches = [
+        row
+        for row in rows
+        if row["path"] == ".github/workflows/" + workflow
+        and row["event"] in ("push", "workflow_dispatch")
+        and row["head_sha"] == head
+        and row["head_repository"]["full_name"] == repo
+    ]
+    return max(matches, key=lambda row: row["run_number"], default=None)
+
+
+def preflight(repo: str, pr: int, workflow: str, job: str, step: str, env: list[str]) -> Record:
+    """Find missing infrastructure without a brief or any write access to the project."""
+    result: Record = {"status": "blocked", "issues": []}
+    issues = result["issues"]
+    try:
+        require(
+            REPO.fullmatch(repo) and WORKFLOW.fullmatch(workflow) and pr > 0,
+            "Invalid repository, workflow filename or PR",
+        )
+        require(
+            all(re.fullmatch("[A-Za-z_][A-Za-z0-9_]*", k) for k in env),
+            "Invalid environment variable name",
+        )
+        base = "repos/" + repo
+        pull = _object(_get(f"{base}/pulls/{pr}"))
+        # Older PR records can retain a previous base SHA even after the branch advances.
+        branch = quote(pull["base"]["ref"], safe="")
+        target = _object(_get(f"{base}/branches/{branch}"))["commit"]["sha"]
+        head = pull["head"]["sha"]
+        require(
+            pull["state"] == "open"
+            and pull["head"]["repo"]["full_name"] == repo
+            and SHA.fullmatch(head)
+            and SHA.fullmatch(target),
+            "Expected an open same-repository PR",
+        )
+        result.update(head=head, base=target)
+        original = _workflow_file(base, workflow, target)
+        candidate = _workflow_file(base, workflow, head)
+        if not original:
+            issues.append("Workflow missing or unreadable on the PR base")
+        if not candidate:
+            issues.append("Workflow missing or unreadable on the PR head")
+        elif original and original["sha"] != candidate["sha"]:
+            issues.append("Workflow differs from the PR base. Review the revision")
+        if candidate and env:
+            for key in _missing_env(candidate, job, env):
+                issues.append(f"Missing workflow or job environment declaration for {key}")
+        run = _latest(base, repo, head, workflow)
+        if run is None:
+            if not issues:
+                result["status"] = "untested"
+            issues.append("No matching run for this PR head")
+            return result
+        run_id, attempt = run["id"], run["run_attempt"]
+        require(
+            type(run_id) is int and type(attempt) is int and min(run_id, attempt) > 0,
+            "Invalid run identity",
+        )
+        result.update(run=run_id, attempt=attempt)
+        if run["status"] != "completed":
+            if not issues:
+                result["status"] = "pending"
+            return result
+        native, test = _job(base, run_id, attempt, head, job, step)
+        _artifact(base, run_id, attempt, native["id"])
+        _check_head(base, {"pr": pr, "repo": repo, "head": head})
+        current = _run(base, {"workflow": workflow, "head": head, "repo": repo}, run_id, attempt)
+        require(current["status"] == "completed", "Run changed during preflight")
+        if not issues:
+            result["status"] = "available"
+        result["conclusion"] = (
+            "success"
+            if current["conclusion"] == native["conclusion"] == test["conclusion"] == "success"
+            else "unsuccessful"
+        )
+    except EvidenceError as exc:
+        issues.append(str(exc))
+    except ValueError, TypeError, KeyError, AttributeError, RecursionError, yaml.YAMLError:
+        issues.append("Malformed GitHub response or workflow definition")
+    return result

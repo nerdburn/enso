@@ -232,3 +232,142 @@ def test_access_error_is_sanitized(monkeypatch):
     with pytest.raises(evidence.EvidenceError, match="GitHub read failed") as exc:
         evidence._get("repos/example/mobile")
     assert "secret" not in str(exc.value)
+
+
+@pytest.fixture
+def preflight(api, monkeypatch):
+    target = "c" * 40
+    api.pr["base"] = {"ref": "release/qa", "sha": "d" * 40}
+    api.workflow.update(
+        encoding="base64",
+        content=base64.b64encode(b"""
+env:
+  APP_MODE: test
+jobs:
+  ios:
+    name: Simulator
+    env:
+      HOST: private-value
+""").decode(),
+    )
+    api.original = api.workflow.copy()
+    api.run["run_number"] = 2
+    api.runs = [api.run]
+    api.base = target
+
+    def get(endpoint, *, optional_file=False):
+        if endpoint.endswith("/branches/release%2Fqa"):
+            return json.dumps({"commit": {"sha": target}}).encode()
+        if optional_file:
+            assert "/contents/.github/workflows/native.yml?ref=" in endpoint
+            revision = endpoint.split("=")[-1]
+            assert revision in (HEAD, target)
+            return json.dumps(api.original if revision == target else api.workflow).encode()
+        if endpoint.endswith(f"/actions/runs?head_sha={HEAD}&per_page=100"):
+            return json.dumps({"total_count": len(api.runs), "workflow_runs": api.runs}).encode()
+        assert not endpoint.endswith("/zip")
+        return api.get(endpoint)
+
+    monkeypatch.setattr(evidence, "_get", get)
+    return api
+
+
+def probe(status):
+    result = CliRunner().invoke(
+        app,
+        [
+            "workflow",
+            "ios-preflight",
+            REPO,
+            "18",
+            "--workflow",
+            "native.yml",
+            "--job",
+            "Simulator",
+            "--step",
+            "Journeys",
+            "--require-env",
+            "HOST",
+            "--require-env",
+            "APP_MODE",
+            "--json",
+        ],
+    )
+    assert result.exit_code == (0 if status == "available" else 1), result.output
+    assert "private-value" not in result.stdout
+    data = json.loads(result.stdout)
+    assert data["status"] == status, data
+    return data
+
+
+def test_preflight_live_base_and_newest_run(preflight):
+    preflight.runs.extend(
+        [
+            dict(preflight.run, id=10, run_number=1),
+            dict(preflight.run, id=100, path="lint.yml", run_number=3),
+        ]
+    )
+    assert probe("available") == dict(
+        status="available",
+        head=HEAD,
+        base=preflight.base,
+        run=42,
+        attempt=2,
+        issues=[],
+        conclusion="success",
+    )
+    preflight.job["conclusion"] = "failure"
+    assert probe("available")["conclusion"] == "unsuccessful"
+
+
+def test_preflight_missing_files_and_run(preflight):
+    preflight.original.clear()
+    preflight.workflow.clear()
+    preflight.runs.clear()
+    issues = probe("blocked")["issues"]
+    assert (
+        len(issues) == 3
+        and "base" in issues[0]
+        and "head" in issues[1]
+        and "No matching" in issues[2]
+    )
+
+
+def test_preflight_untested_pending_and_expired(preflight):
+    preflight.runs.clear()
+    probe("untested")
+    preflight.runs.append(preflight.run)
+    preflight.run.update(status="queued", conclusion=None)
+    probe("pending")
+    preflight.run.update(status="completed", conclusion="success")
+    preflight.artifact["expired"] = True
+    assert "Expired" in probe("blocked")["issues"][0]
+
+
+def test_preflight_drift_and_missing_env(preflight):
+    preflight.workflow["sha"] = "f" * 40
+    preflight.workflow["content"] = base64.b64encode(
+        b'jobs: {ios: {name: Simulator, env: {HOST: ""}}}'
+    ).decode()
+    issues = probe("blocked")["issues"]
+    assert (
+        len(issues) == 3
+        and "differs" in issues[0]
+        and "HOST" in issues[1]
+        and "APP_MODE" in issues[2]
+    )
+
+
+def test_preflight_fails_closed_on_malformed_workflow(preflight):
+    preflight.workflow["content"] = base64.b64encode(b"jobs: [private-value").decode()
+    probe("blocked")
+
+
+def test_missing_file_is_distinct_from_bad_credentials(monkeypatch):
+    def run(args, **kwargs):
+        raise subprocess.CalledProcessError(1, args, output=b'{"status":"404"}')
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert evidence._get("file", optional_file=True) == b"{}"
+    with pytest.raises(evidence.EvidenceError):
+        evidence._get("file")

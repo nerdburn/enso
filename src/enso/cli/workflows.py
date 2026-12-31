@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 from pathlib import Path
+from typing import Annotated
 
 import typer
 
@@ -443,4 +444,30 @@ def ios_evidence(
         if result.get("journeys"):
             typer.echo(", ".join(result["journeys"]))
     if result["status"] != "review":
+        raise typer.Exit(1)
+
+
+@workflow_app.command("ios-preflight")
+def ios_preflight(
+    repo: str,
+    pr: int,
+    workflow: str = typer.Option(..., "--workflow"),
+    job: str = typer.Option(..., "--job"),
+    step: str = typer.Option(..., "--step"),
+    require_env: Annotated[list[str] | None, typer.Option("--require-env")] = None,
+    as_json: bool = JSON_FLAG,
+) -> None:
+    """Find iOS workflow and artifact gaps before starting QA."""
+    from .. import ios_evidence as evidence
+
+    result = evidence.preflight(repo, pr, workflow, job, step, require_env or [])
+    if as_json:
+        echo_json(result)
+    else:
+        typer.echo(result["status"])
+        if "run" in result:
+            typer.echo(f"Run {result['run']} attempt {result['attempt']}")
+        for issue in result["issues"]:
+            typer.echo(f"- {issue}")
+    if result["status"] != "available":
         raise typer.Exit(1)

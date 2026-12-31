@@ -63,6 +63,40 @@ A reviewer must inspect the actual assertions, synthetic staging data and
 sanitized screenshots. Verify hardware behavior separately and require the
 full regression suite on the final candidate before integration.
 
+### Check a PR before starting QA
+
+Use the optional preflight to see whether a candidate has evidence to
+inspect. It needs the repository, PR number, top-level workflow filename
+and exact job and test step names. It works before a brief is available.
+
+```sh
+enso workflow ios-preflight example/mobile 18 --workflow native.yml \
+  --job Simulator --step Journeys --require-env APP_MODE --json
+```
+
+The command checks for the same workflow file on the current target branch
+and the open PR head. It finds the highest numbered push or manual run of
+that workflow on the exact head. A completed run must have the named job,
+test step and matching unexpired artifact metadata. If a job fails but
+produces evidence, inspect the failure. A rerun or push during the final
+check invalidates the result.
+
+Repeat `--require-env NAME` for each nonempty workflow or job environment
+declaration to check. By default Enso skips this check. It reads the
+candidate YAML without running it or printing values. A declaration can
+reference an unset secret. Check the effective staging endpoint in the
+built app. Step-only exports, dynamic job names, YAML aliases and files
+larger than 128 KiB require manual inspection.
+
+The JSON result has `status` and `issues`, plus `head`, `base`, `run` and
+`attempt` when known. `untested` means no matching run, `pending` means
+the run is unfinished, and `blocked` indicates a missing prerequisite or
+an unreadable result. Only `available` exits 0. It means artifact metadata
+is available for inspection. Read `conclusion` for `success` or
+`unsuccessful`. Preflight never downloads the archive or grants acceptance.
+Use the returned run and attempt with `ios-evidence` and an independently
+reviewed brief to check the actual evidence.
+
 ### Reviewed inputs
 
 Keep the brief outside the candidate checkout. Take the repository, PR
