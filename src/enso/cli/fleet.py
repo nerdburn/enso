@@ -315,3 +315,22 @@ def prepare_queue(
         show(fleet_workflow.prepare_queue(source, name), as_json)
     except ERRORS as exc:
         error(exc, as_json)
+
+
+@fleet_app.command("ios-readiness")
+def ios_readiness(
+    repo: str,
+    branch: str = typer.Option(..., "--base"),
+    workflow: str = typer.Option(..., "--workflow"),
+    blob: str = typer.Option(..., "--workflow-blob"),
+    job: str = typer.Option(..., "--job"),
+    step: str = typer.Option(..., "--step"),
+    as_json: bool = JSON_FLAG,
+) -> None:
+    """Check a native baseline from this host without changing fleet or agent state."""
+    from .. import ios_evidence
+
+    result = ios_evidence.readiness(repo, branch, workflow, blob, job, step)
+    show(result, as_json)
+    if result["status"] != "ready":
+        raise typer.Exit(1)

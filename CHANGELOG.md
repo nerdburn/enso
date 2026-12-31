@@ -7,6 +7,9 @@ All notable changes to Enso are documented here, following
 
 ### Added
 
+- Opt dedicated mobile projects into `ios_qa` to defer pending Mac runs,
+  check native evidence at QA, require human approval and recheck regression
+  before merge. Check a base branch with `enso fleet ios-readiness`.
 - Inspect targeted simulator evidence for a published PR head with
   `enso workflow ios-evidence`. Use `enso workflow ios-preflight` to find missing
   workflow files, configuration and runs before starting QA. It flags PR

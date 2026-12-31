@@ -64,6 +64,12 @@ def path_for(project: ProjectConfig, route: str | None) -> tuple[str, ...]:
     return tuple(prefix)
 
 
+def _route_choice(project: ProjectConfig, task: Task, move: str, choice: str | None) -> str | None:
+    if project.ios_qa and task.stage == "route" and move == "advance":
+        return "full"
+    return choice
+
+
 def destination(
     project: ProjectConfig, task: Task, move: str, choice: str | None = None
 ) -> tuple[str | None, str]:
@@ -88,6 +94,7 @@ def destination(
     if stage is None:
         raise ValueError("resume the task into its stage before submitting a result")
     route = task.route
+    choice = _route_choice(project, task, move, choice)
     if choice is not None:
         if choice not in stage.routes:
             raise ValueError(f"path {choice!r} is not a declared choice at {stage.name}")

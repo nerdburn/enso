@@ -391,3 +391,86 @@ def test_preflight_prefers_head_run_over_later_pr_event(preflight):
         )
     )
     assert probe("available")["run"] == 42
+
+
+def test_native_qa_can_review_while_regression_is_running(api, tmp_path):
+    api.pr["base"] = {"ref": "develop"}
+    api.run.update(status="in_progress", conclusion=None)
+    brief = evidence._brief(api.path)
+    images = tmp_path / "screen"
+    images.mkdir()
+    api.images["../../ignore.txt"] = b"untrusted"
+    proof = evidence.inspect_suite(brief, 42, 2, target="develop", targeted=True, images=images)
+    assert {item.name: item.read_bytes() for item in images.iterdir()} == {
+        "login.png": PNG,
+        "open.png": PNG,
+    }
+    assert proof["status"] == "review"
+    assert proof["environment"]["xcode"] == "16"
+    assert proof["cases"]["login"]["signed-in"] == "passed"
+    assert evidence.inspect_suite(brief, 42, 2, target="develop")["status"] == "pending"
+    with pytest.raises(evidence.EvidenceError):
+        evidence.inspect_suite(brief, 42, 2, target="main", targeted=True)
+
+
+@pytest.mark.parametrize(
+    ("case", "status"),
+    [
+        ("ok", "ready"),
+        ("no_run", "untested"),
+        ("outdated", "untested"),
+        ("wrong_workflow", "blocked"),
+        ("failed_case", "blocked"),
+        ("expired", "blocked"),
+        ("moved", "blocked"),
+        ("running", "pending"),
+    ],
+)
+def test_fleet_baseline(api, monkeypatch, case, status):
+    from datetime import UTC, datetime
+
+    api.run.update(
+        head_branch="develop", run_number=19, run_started_at=datetime.now(UTC).isoformat()
+    )
+    if case == "outdated":
+        api.run["run_started_at"] = "2000-01-01T00:00:00Z"
+    if case == "wrong_workflow":
+        api.workflow["sha"] = HEAD
+    if case == "failed_case":
+        api.report["cases"]["login"]["signed-in"] = "failed"
+    if case == "expired":
+        api.artifact["expired"] = True
+    if case == "running":
+        api.run["status"] = "in_progress"
+    heads = iter([HEAD, BLOB if case == "moved" else HEAD])
+
+    def get(endpoint, **kwargs):
+        if endpoint.endswith("/branches/develop"):
+            return json.dumps(dict(commit=dict(sha=next(heads)))).encode()
+        if "runs?head_sha=" in endpoint:
+            rows = [] if case == "no_run" else [api.run]
+            return json.dumps(dict(workflow_runs=rows, total_count=len(rows))).encode()
+        return api.get(endpoint)
+
+    monkeypatch.setattr(evidence, "_get", get)
+    reply = CliRunner().invoke(
+        app,
+        [
+            "fleet",
+            "ios-readiness",
+            REPO,
+            "--base",
+            "develop",
+            "--workflow",
+            "native.yml",
+            "--workflow-blob",
+            BLOB,
+            "--job",
+            "Simulator",
+            "--step",
+            "Journeys",
+            "--json",
+        ],
+    )
+    assert json.loads(reply.output)["status"] == status
+    assert reply.exit_code == (0 if status == "ready" else 1)

@@ -419,6 +419,7 @@ that inspect repository code must explicitly enter `ENSO_TASK_DIR`.
 | `enabled` | Boolean, default false; explicit activation through `workflow enable` |
 | `paths` | Named nonempty stage lists, in declaration order; omitted means one `default` path |
 | `default_path` | Optional intake default naming one declared path |
+| `ios_qa` | Optional GitHub `OWNER/REPO` for a dedicated mobile project. Omit to disable. Requires the [full coding route, native evidence and signoff](coding-workflow.md#require-ios-evidence). |
 | `repo` | Optional Git repository directory; `~` expands |
 | `stages` | Nonempty ordered list of unique stage names or objects |
 | `base` | Optional target branch; recorded for each task worktree, never silently retargeted |

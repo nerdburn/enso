@@ -57,8 +57,9 @@ request, repository contents, Actions jobs and artifacts on GitHub.com.
 enso workflow ios-evidence ~/private/qa/brief.json --run 42 --attempt 2 --json
 ```
 
-This is an optional, read-only pilot. It never starts CI, resumes a task,
-changes signoff or authorizes a merge. Existing workflows are unchanged.
+This command is read-only. It never starts CI, resumes a task, changes
+signoff or authorizes a merge. Use it during supervised trials before
+[enabling the project gate](#require-ios-evidence).
 A reviewer must inspect the actual assertions, synthetic staging data and
 sanitized screenshots. Verify hardware behavior separately and require the
 full regression suite on the final candidate before integration.
@@ -165,7 +166,8 @@ personal data or direct download URLs. Start with seven-day retention.
 The bundled app must report the loaded `js_sha`. Omit it for native apps.
 Report exactly the reviewed journeys and assertions as `passed` or `failed`.
 Collect evidence even if a test fails. Keep the brief and report each
-within 128 KiB, each screenshot within 8 MiB and the ZIP within 32 MiB.
+within 128 KiB, each screenshot within 8 MiB and both the total uncompressed
+screenshot size and the ZIP within 32 MiB.
 
 ### Interpret the result
 
@@ -186,6 +188,137 @@ Only `review` exits 0. The other statuses exit 1. With `--json`, the result
 includes `status` and either a safe `reason` for a block or `task`, `head`
 and the GitHub attempt `url`. The `journeys` array contains all cases for
 review or just the failures. Any head change needs a fresh brief and proof.
+
+### Check native readiness
+
+Run this read-only check from the host that will retrieve the artifacts,
+using its own GitHub access. The command accepts one repository at a time.
+It does not SSH to a VM or affect fleet health.
+
+```sh
+enso fleet ios-readiness example/mobile --base develop --workflow native.yml \
+  --workflow-blob bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb \
+  --job Simulator --step Journeys --json
+```
+
+Enso compares the workflow on the current branch tip to the approved Git
+blob. It checks the newest push or dispatch on that branch and commit.
+A recent passing run must expose a downloadable, unexpired archive with
+a matching digest, run, attempt, job, checkout, passing assertions and PNGs.
+Only `ready` exits 0. `untested` means no matching run or a baseline older
+than seven days. `pending` means unfinished. `blocked` indicates a failed
+check or unavailable prerequisite. This tests the infrastructure. Only
+the reviewed task brief can establish which assertions the change needs.
+
+## Require iOS evidence
+
+Leave `ios_qa` absent for manual observation and web projects. After a
+supervised baseline and a known failure, set `ios_qa: example/mobile` in
+the dedicated mobile project's private `PROJECT.md`. The value is the
+GitHub.com owner and repository. Every task in this project needs iOS
+proof. Keep linked web work and its disposition separate. Changing
+`WORKFLOW_QA_PLATFORM` alone leaves the gate off.
+
+Use workflow 2 with a Git checkout, explicit local `base` and a `full` path
+ending in `build → review → publish → qa → route → signoff → merge`.
+An optional `short` path can omit signoff. Use worktrees for Build,
+Review, Publish, QA and Merge. Publish and Merge must be trusted command
+stages. QA returns to Build. Route must allow `full`, and the human
+Signoff stage must require the accepted `qa` output. Enso forces `full`
+at Route even if the signoff script selects `short` or its mode is off.
+Check the rendered project and jobs after each workflow pin change.
+
+Keep the manager's reviewed brief at
+`$ENSO_HOME/ios/WORKSPACE/PROJECT/TASK.json`, for example
+`$ENSO_HOME/ios/default/APP/APP-8.json`. Use a regular file owned by the
+manager with mode 0600. Keep this directory outside all checkouts and
+worker mounts. Agree on cases, synthetic data, hardware needs and expected
+outcomes during planning. After Publish, bind the reviewed cases to the
+PR and full commit before QA runs. Add these fields to the
+[reviewed inputs](#reviewed-inputs).
+
+```json
+{
+  "hardware_required": false,
+  "merge_allowed": true,
+  "regression": {
+    "job": "Regression", "step": "Run suite",
+    "cases": {"login": ["signed-in"], "open": ["target", "back"], "settings": ["saved"]}
+  }
+}
+```
+
+Set `merge_allowed` to false for previews and merge holds. Hardware-required
+work pauses for manual verification. Both booleans are required. Regression
+uses a distinct job in the same workflow and attempt with its own complete
+case list and archive. Both reports use the same app, mode and fixture.
+Keep device, OS, Xcode, configuration, runner and cache labels within 100
+ASCII letters, digits, spaces or `._()+:/-`. Use a reviewed producer that
+isolates tests from candidate writes and emits only sanitized screenshots
+of synthetic data. Enso checks file boundaries and metadata. It cannot
+detect private information in an image or independently prove its contents.
+
+### Admission and recovery
+
+1. The manager matches accepted Build, Review and Publish commits to the
+   clean worktree, task description, reviewed brief and publisher's
+   `state/TASK.json` beside `PROJECT.md`. The publisher must save `pr`
+   (full GitHub URL) and `head` and include `Pull request: URL` and
+   `Head: SHA` lines in its accepted output. The PR must be open on the
+   configured base. Use a push or dispatch on the actual head.
+2. A pending job releases the claim without starting a worker. The scheduler
+   skips it for 90 seconds, including after a manager restart. The next
+   eligible tick checks GitHub again. A two-hour wait on the same head,
+   run and attempt needs operator review. The first GitHub access failure
+   or failed job with no steps alerts the operator. Further probes defer
+   during the outage. A verified result clears the shared hold.
+3. A finished targeted job can reach QA while regression continues.
+   `ENSO_IOS_EVIDENCE_DIR` points to a temporary private directory on the
+   manager containing `results.json` and one `JOURNEY.png` per case. A
+   remote launcher must copy only those files to a private worker directory
+   and remap the variable. Never forward credentials or the manager home.
+   Block QA if the worker cannot inspect them. The manager removes the
+   directory when stage ownership ends. Retain the GitHub artifacts for
+   seven days. Return app failures to Build with reproduction steps.
+   Missing proof blocks work. Recheck the evidence before QA advances.
+4. The approver sees the QA decision and run link. Merge admission checks
+   the approved QA revision, live head, exact attempt, targeted archive
+   digest and passing full regression. The pinned merge script must retain
+   ordinary CI, base freshness, preview holds, the synchronous
+   `before-merge` event after CI and GitHub's head-match condition.
+   Use the same Enso runtime for the job and event. Preserve the manager's
+   `ENSO_IOS_MERGE` run ID through that call. Enso creates the home
+   extensions directory if needed so the hosted script emits the event.
+   The event rechecks proof immediately before the merge request.
+5. A new head requires fresh Build, Review and Publish. A changed brief,
+   new attempt or expired evidence needs fresh QA and approval. Correct
+   missing access or proof before resuming a blocked task at the interrupted
+   stage. Existing blocks stay put until explicitly recovered. To roll back,
+   pause intake and return to supervised evidence review before removing
+   the project setting. Keep native verification required during rollback.
+
+### Pilot checklist
+
+- Use a disposable branch with synthetic fixtures. Confirm a passing journey
+  and a known failing assertion. Try a missing journey, an old head and
+  unavailable runner access. Only the real assertion failure should go to
+  QA for diagnosis. Rerun the workflow during signoff and verify that
+  the original approval cannot authorize the new attempt.
+- On the manager, check the rendered stages and the private launcher.
+  Confirm the worker can see its screenshots and cannot read the brief
+  or publisher credentials. Exercise a preview hold and the final
+  `before-merge` refusal on a disposable PR before enabling real merges.
+- GitHub schedules Mac jobs independently. Enso reads existing runs and
+  never dispatches or cancels them. Start with one Mac job at a time per
+  client. Queue distinct PRs and cancel only superseded heads on the same
+  branch. Keep existing required checks running throughout the trial.
+- Keep a private record of queue time, build and test durations, retries,
+  fixture failures, manual interventions and total cost per accepted head.
+  Review ten candidates before changing capacity or providers. For comparisons
+  use the same reviewed commit, test cases, fixtures, Xcode, OS and device.
+- For hardware checks record the signed build, exact commit, device, OS
+  and observed results against the brief. Keep distribution under separate
+  release approval. A simulator result cannot clear a hardware hold.
 
 ## Coding preset readiness
 

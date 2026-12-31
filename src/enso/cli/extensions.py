@@ -1,6 +1,7 @@
 """Explicit, local extension lifecycle and hosted workflow events."""
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -100,4 +101,11 @@ def emit(
     )
     if reason:
         fail([reason], as_json=as_json)
+    if event == "before-merge" and (run_id := os.environ.get("ENSO_IOS_MERGE")):
+        from .. import ios_gate
+
+        try:
+            ios_gate.before_merge(Paths.from_env(), project, task, run_id, payload)
+        except ios_gate.EvidenceError as exc:
+            fail([str(exc)], as_json=as_json)
     _show({"ok": True, "event": event}, as_json)

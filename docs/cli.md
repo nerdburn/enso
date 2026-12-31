@@ -32,6 +32,8 @@ that is not UTF-8 is refused too.
 
 `enso fleet init|add|create|list|status|remove` operates on the laptop inventory. See
 [Fleet management](fleet.md) for destinations, setup presets, and retries.
+Use [`enso fleet ios-readiness`](coding-workflow.md#check-native-readiness) for a
+read-only native baseline check from the current host.
 
 ## Operating
 

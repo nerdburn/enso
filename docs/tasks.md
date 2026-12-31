@@ -52,6 +52,10 @@ validate and land a Git candidate; a **human stage** waits for an operator. A re
 is optional. Repo projects create [worktrees](#worktrees) only for stages that need one. [Configuration](configuration.md#projects)
 lists every validation rule.
 
+Dedicated mobile projects can [require iOS evidence](coding-workflow.md#require-ios-evidence).
+Pending native jobs release their claims. The manager verifies the published candidate
+before QA, at QA acceptance and before the hosted merge command runs.
+
 Every project also has four built-in stages, which a project may not name:
 
 | Stage | Meaning |

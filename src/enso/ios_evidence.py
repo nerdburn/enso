@@ -28,6 +28,10 @@ class EvidenceError(ValueError):
     """A safe diagnostic for the operator. Never include candidate output."""
 
 
+class UnavailableError(EvidenceError):
+    """Shared GitHub access or runner failure."""
+
+
 def require(condition: object, message: str) -> None:
     if not condition:
         raise EvidenceError(message)
@@ -64,7 +68,7 @@ def _get(endpoint: str, *, optional_file: bool = False) -> bytes:
             and str(_object(exc.stdout).get("status")) == "404"
         ):
             return b"{}"
-        raise EvidenceError(
+        raise UnavailableError(
             "GitHub read failed. Check gh, access and artifact availability"
         ) from None
 
@@ -73,7 +77,11 @@ def _brief(path: Path) -> Record:
     with path.open("rb") as stream:
         data = stream.read(MAX_JSON + 1)
     require(len(data) <= MAX_JSON, "Brief too large")
-    brief = _object(data)
+    return validate_brief(_object(data))
+
+
+def validate_brief(brief: Record) -> Record:
+    """Validate a single suite without reopening the reviewed file."""
     require(
         REPO.fullmatch(brief["repo"]),
         "Invalid repository",
@@ -103,10 +111,11 @@ def _brief(path: Path) -> Record:
     return brief
 
 
-def _check_head(base: str, brief: Record) -> None:
+def _check_head(base: str, brief: Record, target: str | None = None) -> None:
     pr = _object(_get(f"{base}/pulls/{brief['pr']}"))
     require(
         pr["state"] == "open"
+        and (target is None or pr["base"]["ref"] == target)
         and pr["head"]["sha"] == brief["head"]
         and pr["head"]["repo"]["full_name"] == brief["repo"],
         "PR closed, moved or from another repository",
@@ -192,14 +201,17 @@ def _report(
     return report
 
 
-def _failures(archive: zipfile.ZipFile, brief: Record, report: Record) -> list[str]:
-    """Read only named entries in memory. Never extract candidate paths."""
+def _failures(
+    archive: zipfile.ZipFile, brief: Record, report: Record, images: Path | None = None
+) -> list[str]:
+    """Only export bounded PNGs under IDs from the reviewed brief."""
     cases = report["cases"]
     require(
         isinstance(cases, dict) and cases.keys() == brief["cases"].keys(),
         "Journey list differs from reviewed brief",
     )
     failures = []
+    size = 0
     for name, checks in brief["cases"].items():
         assertions = cases[name]
         require(
@@ -212,12 +224,18 @@ def _failures(archive: zipfile.ZipFile, brief: Record, report: Record) -> list[s
             failures.append(name)
         image = archive.getinfo(name + ".png")
         require(8 < image.file_size <= 8 * 1024 * 1024, f"Invalid screenshot size for {name}")
+        size += image.file_size
+        require(size <= MAX_ARCHIVE, "Combined screenshots exceed 32 MiB")
         png = archive.read(image)
         require(
             png.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
             and png.endswith(b"IEND\xaeB\x60\x82"),
             f"Missing or incomplete PNG for {name}",
         )
+        if images is not None:
+            require(ID.fullmatch(name), "Invalid screenshot ID")
+            with (images / (name + ".png")).open("xb") as output:
+                output.write(png)
     return failures
 
 
@@ -229,6 +247,8 @@ def _job(
         job["head_sha"] == head and job["run_id"] == run_id and type(job["id"]) is int,
         "Job mismatch",
     )
+    if job["status"] == "completed" and job["conclusion"] == "failure" and not job["steps"]:
+        raise UnavailableError("Native job unavailable or skipped")
     require(
         job["status"] == "completed"
         and job["conclusion"] in ("failure", "success")
@@ -248,9 +268,21 @@ def _job(
 def inspect(path: Path, run_id: int, attempt: int) -> Record:
     """Check one latest attempt. No task, signoff or merge state changes."""
     require(run_id > 0 and attempt > 0, "Expected a positive run ID and attempt")
-    brief = _brief(path)
+    return inspect_suite(_brief(path), run_id, attempt)
+
+
+def inspect_suite(
+    brief: Record,
+    run_id: int,
+    attempt: int,
+    *,
+    target: str | None = None,
+    targeted: bool = False,
+    images: Path | None = None,
+) -> Record:
+    """For gated QA, a finished targeted job can be reviewed while regression runs."""
     base = "repos/" + brief["repo"]
-    _check_head(base, brief)
+    _check_head(base, brief, target)
     run = _run(base, brief, run_id, attempt)
     workflow = _object(_get(f"{base}/contents/{run['path']}?ref={brief['head']}"))
     require(
@@ -260,21 +292,43 @@ def inspect(path: Path, run_id: int, attempt: int) -> Record:
     link = f"https://github.com/{brief['repo']}/actions/runs/{run_id}/attempts/{attempt}"
     result = dict(task=brief["task"], head=brief["head"], url=link)
     if run["status"] != "completed":
-        return dict(result, status="pending")
+        if not targeted or run["status"] != "in_progress":
+            return dict(result, status="pending")
+        listing = _object(
+            _get(f"{base}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100")
+        )
+        if not any(
+            j["name"] == brief["job"] and j["status"] == "completed" for j in listing["jobs"]
+        ):
+            return dict(result, status="pending")
     job, step = _job(base, run_id, attempt, brief["head"], brief["job"], brief["step"])
     data = _archive(base, run_id, attempt, job["id"])
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         report = _report(archive, brief, run_id, attempt, job["id"])
-        failed = _failures(archive, brief, report)
+        failed = _failures(archive, brief, report, images)
+    if target is not None:
+        fields = ("device", "os", "xcode", "configuration", "runner", "cache")
+        require(
+            all(re.fullmatch(r"[a-zA-Z0-9 ._()+:/-]{1,100}", report[k]) for k in fields),
+            "Invalid native environment metadata",
+        )
+        result.update(
+            environment={key: report[key] for key in fields},
+            run=run_id,
+            attempt=attempt,
+            job_id=job["id"],
+            digest=hashlib.sha256(data).hexdigest(),
+            cases=report["cases"],
+        )
     # A rerun or a push while downloading invalidates even a complete report.
-    require(
-        _run(base, brief, run_id, attempt)["status"] == "completed", "Run changed during review"
-    )
-    _check_head(base, brief)
+    current = _run(base, brief, run_id, attempt)
+    require(targeted or current["status"] == "completed", "Run changed during review")
+    _check_head(base, brief, target)
     if failed:
         return dict(result, status="failed", journeys=failed)
     require(
-        step["conclusion"] == job["conclusion"] == run["conclusion"] == "success",
+        step["conclusion"] == job["conclusion"] == "success"
+        and (targeted or current["conclusion"] == "success"),
         "Run or job did not pass",
     )
     return dict(result, status="review", journeys=list(brief["cases"]))
@@ -331,7 +385,9 @@ def _missing_env(source: Record, job_name: str, keys: list[str]) -> list[str]:
     return [key for key in keys if not str(env.get(key) or "").strip()]
 
 
-def _latest(base: str, repo: str, head: str, workflow: str, pr: int) -> Record | None:
+def _latest(
+    base: str, repo: str, head: str, workflow: str, pr: int | None, *, branch: str | None = None
+) -> Record | None:
     """Prefer head runs. A PR event may test a synthetic merge and is diagnostic only."""
     page = _object(_get(f"{base}/actions/runs?head_sha={head}&per_page=100"))
     rows = page["workflow_runs"]
@@ -342,9 +398,10 @@ def _latest(base: str, repo: str, head: str, workflow: str, pr: int) -> Record |
         if row["path"] == ".github/workflows/" + workflow
         and row["head_sha"] == head
         and row["head_repository"]["full_name"] == repo
+        and (branch is None or row["head_branch"] == branch)
     ]
     eligible = [run for run in matches if run["event"] in ("push", "workflow_dispatch")]
-    if not eligible:
+    if not eligible and pr is not None:
         eligible = [
             run
             for run in matches
@@ -434,3 +491,100 @@ def preflight(repo: str, pr: int, workflow: str, job: str, step: str, env: list[
     except ValueError, TypeError, KeyError, AttributeError, RecursionError, yaml.YAMLError:
         issues.append("Malformed GitHub response or workflow definition")
     return result
+
+
+def _check_baseline_archive(data: bytes, expected: Record) -> None:
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        require(archive.getinfo("report.json").file_size <= MAX_JSON, "Oversized baseline report")
+        report = _object(archive.read("report.json"))
+        require(all(report[k] == value for k, value in expected.items()), "Wrong baseline")
+        cases = report["cases"]
+        require(
+            isinstance(cases, dict)
+            and cases
+            and all(
+                ID.fullmatch(name)
+                and isinstance(checks, dict)
+                and checks
+                and all(ID.fullmatch(key) for key in checks)
+                for name, checks in cases.items()
+            ),
+            "Empty or malformed baseline",
+        )
+        require(not _failures(archive, {"cases": cases}, report), "Failing baseline assertions")
+
+
+def readiness(repo: str, branch: str, workflow: str, blob: str, job: str, step: str) -> Record:
+    """Check the manager's ability to retrieve a recent baseline independently of agent health."""
+    try:
+        require(
+            REPO.fullmatch(repo)
+            and WORKFLOW.fullmatch(workflow)
+            and SHA.fullmatch(blob)
+            and branch.strip()
+            and job.strip()
+            and step.strip(),
+            "Invalid baseline settings",
+        )
+        base = "repos/" + repo
+        endpoint = f"{base}/branches/{quote(branch, safe='')}"
+        head = _object(_get(endpoint))["commit"]["sha"]
+        require(SHA.fullmatch(head), "Invalid base commit")
+        source = _workflow_file(base, workflow, head)
+        require(source.get("sha") == blob, "Missing or unreviewed baseline workflow")
+        latest = _latest(base, repo, head, workflow, None, branch=branch)
+        if latest is None:
+            return dict(status="untested", head=head, reason="No baseline on the current base tip")
+        run_id, attempt = latest["id"], latest["run_attempt"]
+        require(
+            type(run_id) is int and type(attempt) is int and min(run_id, attempt) > 0,
+            "Invalid run ID or attempt",
+        )
+        brief = dict(repo=repo, workflow=workflow, head=head)
+        run = _run(base, brief, run_id, attempt)
+        result = dict(
+            head=head,
+            run=run_id,
+            attempt=attempt,
+            url=f"https://github.com/{repo}/actions/runs/{run_id}/attempts/{attempt}",
+        )
+        if run["status"] != "completed":
+            return dict(result, status="pending")
+        age = (datetime.now(UTC) - datetime.fromisoformat(run["run_started_at"])).total_seconds()
+        if age > 7 * 86400:
+            return dict(result, status="untested", reason="No baseline in the last seven days")
+        native, test = _job(base, run_id, attempt, head, job, step)
+        require(
+            age >= 0
+            and run["conclusion"] == native["conclusion"] == test["conclusion"] == "success",
+            "Baseline did not pass",
+        )
+        data = _archive(base, run_id, attempt, native["id"])
+        _check_baseline_archive(
+            data,
+            dict(checkout_sha=head, repo=repo, run_id=run_id, attempt=attempt, job_id=native["id"]),
+        )
+        current = _latest(base, repo, head, workflow, None, branch=branch)
+        require(
+            _object(_get(endpoint))["commit"]["sha"] == head
+            and _run(base, brief, run_id, attempt)["conclusion"] == "success"
+            and current
+            and (current["id"], current["run_attempt"]) == (run_id, attempt),
+            "Baseline changed during inspection",
+        )
+        return dict(result, status="ready")
+    except EvidenceError as exc:
+        return dict(status="blocked", reason=str(exc))
+    except (
+        OSError,
+        ValueError,
+        IndexError,
+        KeyError,
+        TypeError,
+        RecursionError,
+        zipfile.BadZipFile,
+        RuntimeError,
+        zlib.error,
+        EOFError,
+    ):
+        return dict(status="blocked", reason="Missing or malformed baseline evidence")

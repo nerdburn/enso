@@ -368,6 +368,7 @@ class ProjectConfig:
     protect_tests: bool = True
     paths: dict[str, tuple[str, ...]] = field(default_factory=dict)
     default_path: str | None = None
+    ios_qa: str | None = None
 
     @property
     def active(self) -> bool:
@@ -427,6 +428,7 @@ class ProjectConfig:
             "enabled": self.enabled,
             "paths": {key: list(value) for key, value in self.routes.items()},
             "default_path": self.default_path,
+            **({"ios_qa": self.ios_qa} if self.ios_qa else {}),
             "status": "active" if self.active else "legacy" if self.workflow != 2 else "paused",
         }
 
@@ -582,6 +584,7 @@ PROJECT_KEYS = (
     "enabled",
     "paths",
     "default_path",
+    "ios_qa",
     "name",
     "repo",
     "stages",
@@ -1154,6 +1157,35 @@ def _validate_decisions(
             )
 
 
+def _ios_project(project: ProjectConfig) -> bool:
+    from .ios_evidence import REPO
+
+    stages = {stage.name: stage for stage in project.stages}
+    prefix = ("build", "review", "publish", "qa", "route")
+    full = (*prefix, "signoff", "merge")
+    short = (*prefix, "merge")
+    return bool(
+        isinstance(project.ios_qa, str)
+        and REPO.fullmatch(project.ios_qa)
+        and project.workflow == 2
+        and project.repo
+        and project.base
+        and project.paths.get("full", ())[-len(full) :] == full
+        and all(
+            name == "full" or (name == "short" and path[-len(short) :] == short)
+            for name, path in project.paths.items()
+        )
+        and all(stages[name].worktree is not False for name in (*prefix[:4], "merge"))
+        and "full" in stages["route"].routes
+        and not stages["qa"].human
+        and stages["qa"].return_to == "build"
+        and stages["signoff"].human
+        and "qa" in stages["signoff"].inputs
+        and stages["publish"].command
+        and stages["merge"].command
+    )
+
+
 def parse_project(
     paths: Paths, workspace: str, key: str, entry: dict, problems: list[str]
 ) -> ProjectConfig:
@@ -1186,8 +1218,9 @@ def parse_project(
     extra.update(_parse_routes(entry, stages, where, problems))
     if repo is None and any(s.worktree or s.integrate for s in stages):
         problems.append(f"{where}: worktree/integrate stages require repo")
-    return ProjectConfig(
+    project = ProjectConfig(
         **extra,
+        ios_qa=entry.get("ios_qa"),
         key=key,
         name=str(name).strip(),
         workspace=str(workspace),
@@ -1196,6 +1229,12 @@ def parse_project(
         setup=setup,
         copy=tuple(copy),
     )
+    if "ios_qa" in entry and not _ios_project(project):
+        problems.append(
+            f"{where}.ios_qa needs OWNER/REPO, a checkout, explicit base "
+            "and the full coding workflow with QA signoff"
+        )
+    return project
 
 
 def project_directory(paths: Paths, workspace: str, key: str) -> Path:

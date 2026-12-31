@@ -1166,7 +1166,9 @@ def _runnable(con: sqlite3.Connection, project: ProjectConfig | None, task: Task
     return True
 
 
-def _waiting(con: sqlite3.Connection, project: ProjectConfig, stage: str) -> Iterator[sqlite3.Row]:
+def _waiting(
+    paths: Paths, con: sqlite3.Connection, project: ProjectConfig, stage: str
+) -> Iterator[sqlite3.Row]:
     """Unclaimed runnable tasks of a stage, readiest first."""
     rows = con.execute(
         "SELECT * FROM _enso_tasks WHERE project=? AND workspace=? AND stage=? "
@@ -1174,11 +1176,18 @@ def _waiting(con: sqlite3.Connection, project: ProjectConfig, stage: str) -> Ite
         "ORDER BY priority DESC, created_at, number",
         (project.key, project.workspace, stage),
     ).fetchall()
-    return (row for row in rows if _runnable(con, project, _task(row)))
+    from . import ios_gate
+
+    for row in rows:
+        task = _task(row)
+        if _runnable(con, project, task) and not ios_gate.cooling(paths, project, task):
+            yield row
 
 
-def _readiest(con: sqlite3.Connection, project: ProjectConfig, stage: str) -> sqlite3.Row | None:
-    return next(_waiting(con, project, stage), None)
+def _readiest(
+    paths: Paths, con: sqlite3.Connection, project: ProjectConfig, stage: str
+) -> sqlite3.Row | None:
+    return next(_waiting(paths, con, project, stage), None)
 
 
 def take(
@@ -1197,7 +1206,7 @@ def take(
         raise TaskError(f"{stage} is not an agent stage of {key}")
     stamp = db.now()
     with db.transaction(paths) as con:
-        row = _readiest(con, owner, stage)
+        row = _readiest(paths, con, owner, stage)
         if row is None:
             return None
         cursor = con.execute(
@@ -1252,7 +1261,7 @@ def ready_count(paths: Paths, config: Config, project: str, stage: str, *, limit
     if stage not in owner.agent_stages:
         raise TaskError(f"{stage} is not an agent stage of {owner.key}")
     with db.reader(paths) as con:
-        return len(list(itertools.islice(_waiting(con, owner, stage), max(0, limit))))
+        return len(list(itertools.islice(_waiting(paths, con, owner, stage), max(0, limit))))
 
 
 def release(

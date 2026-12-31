@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import db, execution, extensions, locks, messages, tasks, workflow_state, worktrees
+from . import db, execution, extensions, ios_gate, locks, messages, tasks, workflow_state, worktrees
 from .config import (
     Config,
     ConfigError,
@@ -680,6 +680,13 @@ async def _verify_hook_candidate(cwd: Path, candidate: str) -> None:
         raise tasks.TaskError("Candidate changed during merge hooks.")
 
 
+async def _verify_native(
+    paths: Paths, project: ProjectConfig, task: tasks.Task, tx: dict[str, Any]
+) -> None:
+    if project.ios_qa and task.stage == "qa" and tx["move"] == "advance":
+        await execution.run_sync(ios_gate.verify_advance, paths, project, task, tx)
+
+
 async def evaluate(
     paths: Paths, config: Config, ref: str, run_id: str, env: dict[str, str]
 ) -> Evaluation:
@@ -691,6 +698,7 @@ async def evaluate(
     try:
         _task, project, stage = _check_current(paths, config, tx)
         _validate_transition(paths, project, stage, _task, tx)
+        await _verify_native(paths, project, _task, tx)
         cwd = Path(tx["cwd"])
         if tx["move"] == "return":
             returns = _returns_used(paths, tx)
@@ -955,6 +963,8 @@ def accept_immediate(
     project = config.projects[task.project]
     stage = project.stage(task.stage)
     assert stage is not None
+    if move == "advance" and project.ios_qa and stage.name == "qa":
+        raise tasks.TaskError("Run the QA job to verify native evidence")
     if move == "advance" and (stage.checks or stage.integrate or stage.command):
         raise tasks.TaskError("run the stage job or enso workflow verify for required execution")
     if move == "return":
@@ -1548,6 +1558,8 @@ def reroute(
         task = tasks._load(con, ref)
         project = tasks._project(config, task.project, task.workspace)
         workflow_state.require_active(project, None if adopt else task)
+        if project.ios_qa and route != "full":
+            raise tasks.TaskError("Native verification requires the full signoff route")
         if task.finished or task.claim_run_id or _pending_events(con, task.ref):
             raise tasks.TaskError(
                 "finish active execution and lifecycle work before changing this route"

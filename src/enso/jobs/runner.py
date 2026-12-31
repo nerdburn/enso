@@ -915,6 +915,16 @@ class JobRunner:
                         "error", run_id, output=output, error=f"invalid stage result: {exc}"
                     )
             outcome = submitted.get("outcome", "advance")
+            if (
+                outcome == "advance"
+                and job.stage == "route"
+                and config.projects[stage.task.project].ios_qa
+            ):
+                submitted.update(
+                    route="full",
+                    message="Native QA requires signoff.",
+                    output="Native QA selected full signoff.",
+                )
             if outcome not in ("advance", "return", "block"):
                 return RunResult(
                     "error",

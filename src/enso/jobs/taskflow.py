@@ -11,12 +11,13 @@ import asyncio
 import contextlib
 import hashlib
 import logging
+import tempfile
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 
-from .. import execution, tasks, workflows, worktrees
+from .. import execution, ios_gate, maintenance, tasks, workflows, worktrees
 from ..config import Config, Paths
 from ..formatting import time_allowance
 from . import Job
@@ -36,7 +37,9 @@ class StageRun:
     env: dict[str, str] = field(default_factory=dict)
     error: str = ""
     deferred: bool = False
-    ownership: AbstractContextManager[None] | None = field(default=None, compare=False, repr=False)
+    ownership: AbstractContextManager[object] | None = field(
+        default=None, compare=False, repr=False
+    )
 
 
 def actor(job: Job) -> str:
@@ -87,7 +90,13 @@ def _instructions(repo: Path) -> tuple[str, str] | None:
 
 
 def _prepare(
-    paths: Paths, config: Config, job: Job, task: tasks.Task, run_id: str, gate_output: str
+    paths: Paths,
+    config: Config,
+    job: Job,
+    task: tasks.Task,
+    run_id: str,
+    gate_output: str,
+    ownership: contextlib.ExitStack,
 ) -> StageRun:
     """Worktree, packet, and prompt for a claimed task; raises when the worktree fails."""
     assert job.project is not None
@@ -105,7 +114,24 @@ def _prepare(
             env["ENSO_TASK_DIR"] = str(info.path)
             if info.dirty:
                 recovery = "uncommitted changes in " + ", ".join(info.dirty)
+    proof = None
+    if project.ios_qa and task.stage in ("qa", "merge"):
+        if info is None:
+            raise ValueError("Native verification requires the task worktree")
+        images = None
+        if task.stage == "qa":
+            images = Path(ownership.enter_context(tempfile.TemporaryDirectory(prefix="enso-ios-")))
+            env["ENSO_IOS_EVIDENCE_DIR"] = str(images)
+        proof = ios_gate.admit(paths, project, task, info.path, images)
+        if images:
+            maintenance.write_json(images / "results.json", proof)
+        if task.stage == "merge":
+            # Pinned hosted merge scripts emit before-merge only for extension-enabled homes.
+            (paths.home / "extensions").mkdir(mode=0o700, exist_ok=True)
+            env.update(ENSO_IOS_MERGE=run_id, ENSO_PROJECT=project.key)
     transaction = workflows.start(paths, config, task.ref, run_id)
+    if proof:
+        transaction["ios_evidence"] = proof
     transaction["executor"] = {
         "job": job.ref,
         "workflow": job.workflow,
@@ -150,6 +176,10 @@ def _prepare(
     if definition and definition.instructions:
         parts.append(definition.instructions)
     parts.append(job.prompt.replace("{{gate_output}}", gate_output))
+    if proof and task.stage == "qa":
+        parts.append(ios_gate.handoff(proof))
+    elif project.ios_qa and task.stage in ios_gate.INSTRUCTIONS:
+        parts.append(ios_gate.INSTRUCTIONS[task.stage])
     return StageRun(task, "\n\n".join(parts), env)
 
 
@@ -170,19 +200,19 @@ async def begin(
     if task is None:
         return None
     log.info("run=%s took %s (%s)", run_id, task.ref, job.stage)
-    ownership = worktrees.execution_context(paths, task.ref)
+    ownership = contextlib.ExitStack()
     preparation: asyncio.Task[StageRun] | None = None
     entered = transferred = False
     try:
-        ownership.__enter__()
+        ownership.enter_context(worktrees.execution_context(paths, task.ref))
         entered = True
         preparation = asyncio.create_task(
-            asyncio.to_thread(_prepare, paths, config, job, task, run_id, gate_output)
+            asyncio.to_thread(_prepare, paths, config, job, task, run_id, gate_output, ownership)
         )
         prepared = await asyncio.shield(preparation)
         transferred = True
         return replace(prepared, ownership=ownership)
-    except worktrees.WorktreeBusyError as exc:
+    except (worktrees.WorktreeBusyError, ios_gate.PendingError) as exc:
         # Acceptance can release its claim before its final hook/ownership cleanup. The
         # next stage may reserve the task in that gap, but must simply retry admission.
         await execution.run_sync(
@@ -197,6 +227,8 @@ async def begin(
         return StageRun(task, error=str(exc), deferred=True)
     except (worktrees.WorktreeError, tasks.TaskError, ValueError, OSError) as exc:
         message = f"could not prepare {task.ref}: {exc}"
+        if isinstance(exc, ios_gate.EvidenceError):
+            message = f"Operator: [evidence] {exc}"
         log.warning("run=%s %s", run_id, message)
         await execution.run_sync(workflows.interrupt, paths, config, task.ref, run_id, message)
         return StageRun(task, error=message)
