@@ -371,3 +371,23 @@ def test_missing_file_is_distinct_from_bad_credentials(monkeypatch):
     assert evidence._get("file", optional_file=True) == b"{}"
     with pytest.raises(evidence.EvidenceError):
         evidence._get("file")
+
+
+def test_preflight_pr_event_is_diagnostic_only(preflight):
+    preflight.run.update(event="pull_request", pull_requests=[{"number": 18}])
+    data = probe("blocked")
+    assert data["pr_run_url"] == f"https://github.com/{REPO}/actions/runs/42/attempts/2"
+    assert "merge commit" in data["issues"][0]
+    assert "run" not in data and "attempt" not in data
+    assert not any("/jobs" in call or "/artifacts" in call for call in preflight.calls)
+    preflight.run["pull_requests"] = [{"number": 19}]
+    assert "pr_run_url" not in probe("untested")
+
+
+def test_preflight_prefers_head_run_over_later_pr_event(preflight):
+    preflight.runs.append(
+        dict(
+            preflight.run, event="pull_request", id=43, run_number=3, pull_requests=[{"number": 18}]
+        )
+    )
+    assert probe("available")["run"] == 42

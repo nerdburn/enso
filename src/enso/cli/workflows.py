@@ -467,6 +467,8 @@ def ios_preflight(
         typer.echo(result["status"])
         if "run" in result:
             typer.echo(f"Run {result['run']} attempt {result['attempt']}")
+        if "pr_run_url" in result:
+            typer.echo(result["pr_run_url"])
         for issue in result["issues"]:
             typer.echo(f"- {issue}")
     if result["status"] != "available":

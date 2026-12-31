@@ -92,7 +92,11 @@ The JSON result has `status` and `issues`, plus `head`, `base`, `run` and
 `attempt` when known. `untested` means no matching run, `pending` means
 the run is unfinished, and `blocked` indicates a missing prerequisite or
 an unreadable result. Only `available` exits 0. It means artifact metadata
-is available for inspection. Read `conclusion` for `success` or
+is available for inspection. If only a `pull_request` run exists for the
+specified PR, preflight returns `blocked` with a diagnostic `pr_run_url`.
+GitHub can associate the head SHA with a run that checked out a synthetic
+merge. Use a push or manual dispatch on the reviewed head for evidence.
+Read `conclusion` for `success` or
 `unsuccessful`. Preflight never downloads the archive or grants acceptance.
 Use the returned run and attempt with `ios-evidence` and an independently
 reviewed brief to check the actual evidence.

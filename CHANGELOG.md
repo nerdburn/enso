@@ -9,7 +9,8 @@ All notable changes to Enso are documented here, following
 
 - Inspect targeted simulator evidence for a published PR head with
   `enso workflow ios-evidence`. Use `enso workflow ios-preflight` to find missing
-  workflow files, configuration and runs before starting QA.
+  workflow files, configuration and runs before starting QA. It flags PR
+  runs that may have tested a merge commit.
 - Build a private workflow release directly from selected local scripts with
   `enso fleet package`, even when the source directory is outside Git.
 

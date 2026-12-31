@@ -331,7 +331,8 @@ def _missing_env(source: Record, job_name: str, keys: list[str]) -> list[str]:
     return [key for key in keys if not str(env.get(key) or "").strip()]
 
 
-def _latest(base: str, repo: str, head: str, workflow: str) -> Record | None:
+def _latest(base: str, repo: str, head: str, workflow: str, pr: int) -> Record | None:
+    """Prefer head runs. A PR event may test a synthetic merge and is diagnostic only."""
     page = _object(_get(f"{base}/actions/runs?head_sha={head}&per_page=100"))
     rows = page["workflow_runs"]
     require(len(rows) == page["total_count"], "Incomplete run listing")
@@ -339,11 +340,18 @@ def _latest(base: str, repo: str, head: str, workflow: str) -> Record | None:
         row
         for row in rows
         if row["path"] == ".github/workflows/" + workflow
-        and row["event"] in ("push", "workflow_dispatch")
         and row["head_sha"] == head
         and row["head_repository"]["full_name"] == repo
     ]
-    return max(matches, key=lambda row: row["run_number"], default=None)
+    eligible = [run for run in matches if run["event"] in ("push", "workflow_dispatch")]
+    if not eligible:
+        eligible = [
+            run
+            for run in matches
+            if run["event"] == "pull_request"
+            and any(item["number"] == pr for item in run["pull_requests"])
+        ]
+    return max(eligible, key=lambda row: row["run_number"], default=None)
 
 
 def preflight(repo: str, pr: int, workflow: str, job: str, step: str, env: list[str]) -> Record:
@@ -384,7 +392,7 @@ def preflight(repo: str, pr: int, workflow: str, job: str, step: str, env: list[
         if candidate and env:
             for key in _missing_env(candidate, job, env):
                 issues.append(f"Missing workflow or job environment declaration for {key}")
-        run = _latest(base, repo, head, workflow)
+        run = _latest(base, repo, head, workflow, pr)
         if run is None:
             if not issues:
                 result["status"] = "untested"
@@ -395,6 +403,15 @@ def preflight(repo: str, pr: int, workflow: str, job: str, step: str, env: list[
             type(run_id) is int and type(attempt) is int and min(run_id, attempt) > 0,
             "Invalid run identity",
         )
+        if run["event"] == "pull_request":
+            result["pr_run_url"] = (
+                f"https://github.com/{repo}/actions/runs/{run_id}/attempts/{attempt}"
+            )
+            issues.append(
+                "Only a pull_request run was found. It may test a merge commit. "
+                "Run the reviewed workflow on the exact PR head via push or manual dispatch."
+            )
+            return result
         result.update(run=run_id, attempt=attempt)
         if run["status"] != "completed":
             if not issues:
