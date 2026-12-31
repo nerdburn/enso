@@ -304,6 +304,19 @@ def package_workflow(
         error(exc, as_json)
 
 
+@fleet_app.command("prepare-coding")
+def prepare_coding(
+    name: str,
+    version: str = typer.Option(__version__, "--enso", help="Exact supported target version."),
+    as_json: bool = JSON_FLAG,
+) -> None:
+    """Build the standard coding workflow from Enso. Leaves all pins and VMs unchanged."""
+    try:
+        show(fleet_workflow.prepare_coding(name, version), as_json)
+    except ERRORS as exc:
+        error(exc, as_json)
+
+
 @fleet_app.command("prepare-queue")
 def prepare_queue(
     name: str,

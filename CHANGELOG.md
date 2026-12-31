@@ -5,6 +5,12 @@ All notable changes to Enso are documented here, following
 
 ## [Unreleased]
 
+### Added
+
+- Build the standard coding workflow from Enso with `enso fleet prepare-coding`.
+  Short-route merges can incorporate a clean base update and rerun CI.
+  Native evidence and human signoff remain bound to the reviewed commit.
+
 ## [0.11.0] - 2026-12-30
 
 ### Added

@@ -334,3 +334,20 @@ def test_native_adapter_install_and_revert_preserve_existing_workflow(project, t
     assert cli("rollback", "iris", "--apply")["installed"] == "previous"
     assert (project / "queue_health.py").read_bytes() == (old / "queue_health.py").read_bytes()
     assert (project / "workflow.env").read_text() == "PRIVATE=do-not-print"
+
+
+def test_standard_workflow_is_packaged_without_operator_sources(project):
+    before = fleet_workflow.settings(fleet.Agent("iris", "local", ".other"))
+    built = cli("prepare-coding", "standard")
+    assert built["enso"] == __version__
+    scripts = fleet_workflow.package(built)["scripts"]
+    assert set(scripts) == {*fleet_workflow.CODING_SCRIPTS, "queue_health.py"}
+    assert "enso-native-queue-v1" in scripts["queue_health.py"]
+    assert not any("do-not-print" in body for body in scripts.values())
+    assert not {"workflow.env", "PROJECT.md", "production-db", "main-merge-check"} & scripts.keys()
+    compat = cli("prepare-coding", "previous", "--enso", "0.10.1")
+    assert fleet_workflow.package(compat)["scripts"] == scripts
+    cli("prepare-coding", "standard", error=True)
+    cli("prepare-coding", "../escape", error=True)
+    cli("prepare-coding", "future", "--enso", "999.0.0", error=True)
+    assert before == fleet_workflow.settings(fleet.Agent("iris", "local", ".other"))

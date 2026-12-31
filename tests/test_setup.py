@@ -84,7 +84,7 @@ def test_home_copied_bundled_content_mirrors_the_home(enso_home: Paths) -> None:
     for relative in files:
         # Knowledge templates get fresh identities only during first initialization;
         # they are user content, not byte-for-byte upgrade-managed bundles.
-        if relative in (Path("coding/queue-adapter"), Path("coding/worker-cli")):
+        if relative.parts[0] == "coding":
             assert not (enso_home.home / relative).exists()
             continue
         if relative.parts[0] == "shared" or relative in (template, Path("slack/manifest.json")):

@@ -14,16 +14,21 @@ the same Enso version without these tools.
 | Project directory | PROJECT.md controls workflow stages and checks. workflow.env supplies the scripts. A render can replace both, so keep overrides in the private source configuration. |
 | Enso configuration | Use [configuration commands](configuration.md) for native settings. The uppercase preset variables below belong to the coding integration and are not Enso config keys. |
 
-Use [fleet packaging](fleet.md#versioned-project-workflows) to build a private
-script release from reviewed files without a Git checkout. Keep the preset,
-credentials, templates, stage instructions and project configuration separate.
-For installations using the private provisioning scripts, run
-`lib/workflow.sh <conf>` on the target to render a standard project. Inspect changes before rendering an
-existing project. Changed definitions can invalidate accepted evidence.
-A fresh render leaves jobs and the project disabled. A repeat render preserves
-activation. Fleet upgrade alone leaves settings, jobs, launchers, prompts
-and the separate Lore bridge in place. Check drift after a render. Use
-`enso config check` and `enso doctor --attention` in the intended home.
+The standard scripts ship with Enso. Use
+[`enso fleet prepare-coding`](fleet.md#versioned-project-workflows) to
+create an immutable, local release from the installed CLI. The same scripts
+serve web and mobile projects and every repository. Project differences
+belong in the private Enso home. An operator preset can still install
+dependencies and render the project and jobs. Check that it preserves the
+managed scripts before using it on an enrolled project.
+
+Keep `PROJECT.md`, `workflow.env`, jobs, credentials, worker launchers and
+the installed Lore CLI integration separate from the script release.
+Export script settings in the project’s private `workflow.env`. Keep a
+matching private source copy if a preset regenerates it. Inspect changes
+before rendering an existing project. Changed definitions can invalidate
+accepted evidence. Check drift after a render and run `enso config check`
+and `enso doctor --attention` in the intended home.
 
 ## Project and checks
 
@@ -45,6 +50,47 @@ changes through normal review. Required checks and explicitly protected paths
 still apply. Native `jobs.mute_alerts` defaults to an empty list and
 `heartbeat.thread_diagnostics` defaults to true. See [native settings](configuration.md)
 before retiring local startup overrides.
+
+## Hosted merge and project policy
+
+Set the integration branch explicitly, usually `WORKFLOW_BASE=develop`.
+Use a separate release PR for production. The ticket workflow never
+applies production migrations and never filters a named CI status.
+Branch protection should require current checks at GitHub too. The
+final API call pins the PR head, but the base can advance after the
+last branch read.
+
+| Exported script setting | Values and default |
+| --- | --- |
+| `WORKFLOW_MERGE_REFRESH` | `on` (default) integrates a clean base update at Merge on the short route. `off` returns a behind branch to Build. |
+| `WORKFLOW_MERGE_REFRESHES` | Maximum refreshes per run, 1–9, default 4. At the limit, the task blocks for a retry without consuming another Build return. |
+| `WORKFLOW_SETTINGS_REVIEW` | `review` (default) preserves a protected-file escalation. `auto` accepts a reviewer's escalation only for verified settings-only edits listed below. |
+| `WORKFLOW_CLIENT_TEAM`, `WORKFLOW_CLIENT_PREVIEWS` | Unset by default. For protected Vercel previews set a team slug and JSON mapping alias prefixes to pairs of project ID and path, for example `{"example-web":["prj_example","/member"]}`. Use only for projects authorized to create shareable links. |
+| `WORKFLOW_RELEASE_STATUS` | `off` by default. `on` runs the trusted project-local `main-merge-check` during maintenance for sites that report a separate release check. The helper must already be installed. It never runs in the ticket merge step. |
+
+Refresh requires Git 2.38 or later with `git merge-tree --write-tree`.
+Enso checks the saved PR, branch, clean checkout, current GitHub head and
+base tip. It creates a two-parent commit and pushes with a lease on the
+previously published head. It retains the reviewed SHA as `reviewed_head`
+and records the new commit as `head`. Isolated databases are prepared
+before the push and their deployments verified afterwards. A fresh CI
+wait applies to each new head. All reported checks and statuses must
+finish without failure and at least one check run must succeed.
+Conflicts return to Build. CI failures use shared incident handling
+where configured. A changed remote head, failed push or unavailable
+preview blocks for investigation.
+
+The full signoff path and native iOS evidence require a new review for a
+new head. They return to Build if behind. A merge hold in the brief,
+an extension refusal or a human approval on an earlier head cannot be
+overridden by enabling refresh.
+
+The optional settings policy covers `package.json`, `package-lock.json`,
+`pnpm-lock.yaml`, `yarn.lock`, `tsconfig.json`, `tsconfig.*.json`,
+`.eslintrc`, `.prettierrc` and Vite, Vitest, Jest, ESLint or Prettier
+`.config` files with JS or TS extensions. It records the reviewer's
+reason. Other protected paths, mixed protected lists, files under
+`.github`, unverified lists and oversized diffs receive normal review.
 
 ## Review iOS evidence
 
@@ -346,7 +392,7 @@ repository CI when changes outside Enso also need automated tests.
 
 ## Preview databases
 
-In the companion coding preset, set `WORKFLOW_BASE=develop` for ticket PRs
+In the coding project, set `WORKFLOW_BASE=develop` for ticket PRs
 and keep production on a separate branch such as `main`. A release PR
 needs its own approval. Ticket merges never apply production migrations.
 

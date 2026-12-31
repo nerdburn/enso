@@ -143,12 +143,33 @@ workers, internal questions and signoff.
 Enrollment alone manages no workflow files. The operator keeps private releases
 in `$ENSO_FLEET_DIR/workflows/releases/NAME/` (default
 `~/.config/enso/fleet/workflows/releases/NAME/`). Use a new name for every
-revision. To create a release from a local directory, explicitly list each reviewed
+revision. For the standard coding workflow, run the following after
+`enso fleet init`.
+
+```sh
+enso fleet prepare-coding coding-1 --json
+```
+
+This reads a fixed list of scripts and the native queue adapter from Enso
+itself. No external checkout, live VM or previously installed workflow
+is needed. The default target is the CLI version. For an existing installation,
+`--enso 0.10.1` and `--enso 0.11.0` select the same scripts with an exact
+runtime pin. Use different release names for different runtime versions.
+The receiver checks compatibility again at installation.
+
+Before replacing local scripts, move any per-project rules, preview
+identifiers and release-status integration into the
+[private settings](coding-workflow.md#hosted-merge-and-project-policy).
+Keep script pins separate from preset setup, review drift, and retain
+the previous configuration for rollback. This command never deploys or
+changes an alias.
+
+For a custom release from a local directory, explicitly list each reviewed
 script. The directory can be outside Git. For example, after `enso fleet init`,
 run the following with your own filenames.
 
 ```sh
-enso fleet package coding-1 --from ./workflow --script build.sh --script review.py
+enso fleet package custom-1 --from ./workflow --script build.sh --script review.py
 ```
 
 `--from` selects the source directory. Each required `--script` value names
