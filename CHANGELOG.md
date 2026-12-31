@@ -5,6 +5,8 @@ All notable changes to Enso are documented here, following
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-30
+
 ### Added
 
 - Opt dedicated mobile projects into `ios_qa` to defer pending Mac runs,
