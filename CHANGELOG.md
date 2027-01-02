@@ -5,6 +5,8 @@ All notable changes to Enso are documented here, following
 
 ## [Unreleased]
 
+## [0.12.0] - 2027-01-01
+
 ### Added
 
 - Create Shopify theme projects on the shared coding workflow, preview
