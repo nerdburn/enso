@@ -104,6 +104,9 @@ sys.exit(0 if operator and wanted in data["refs"] else 1)
     python3 -I "$here/preview_db.py" cleanup "$(state "$ENSO_TASK" branch)" >&2 || echo "preview cleanup deferred" >&2
     rm -f "$here/state/$ENSO_TASK.qa.json"
   fi
+  if [ "${WORKFLOW_QA_PLATFORM:-web}" = shopify ]; then
+    python3 -I "$here/shopify_theme.py" cleanup "$ENSO_TASK" "$pr" >&2 || echo "Shopify cleanup deferred" >&2
+  fi
   if [ "${attempted_merge:-}" = yes ] && [ "$landed_head" = "$approved" ]; then
     extension_event after-merge "$merged" >/dev/null || echo 'Could not notify after-merge observers.' >&2
   fi
@@ -119,6 +122,12 @@ if [ "$pr_state" = MERGED ]; then
 fi
 [ "$pr_state" = OPEN ] || result block "$pr is not open ($pr_state)."
 
+if [ "${WORKFLOW_QA_PLATFORM:-web}" = shopify ]; then
+  export WORKFLOW_MERGE_REFRESH=off
+  [ "${WORKFLOW_SHOPIFY_GITHUB:-off}" = on ] || result block "Confirm the Shopify GitHub integration before merging."
+  python3 -I "$here/shopify_theme.py" link "$ENSO_TASK" "$pr" "$approved" >&2 \
+    || result block "Verify the Shopify preview for the approved head before merging."
+fi
 candidate="$(git rev-parse HEAD)"
 [ "$candidate" = "$approved" ] \
   || result block "The worktree is at ${candidate:0:8} but ${approved:0:8} was published; publish again before merging."

@@ -192,6 +192,7 @@ CODING_SCRIPTS = (
     "reconcile_merge.py",
     "refresh-branch.sh",
     "rules-review.sh",
+    "shopify_theme.py",
     "signoff-route.sh",
     "signoff_sent.py",
     "slack-upload.py",

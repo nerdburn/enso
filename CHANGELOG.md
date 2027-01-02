@@ -7,6 +7,10 @@ All notable changes to Enso are documented here, following
 
 ### Added
 
+- Create Shopify theme projects on the shared coding workflow, preview
+  reviewed commits on unpublished themes, check store readiness and
+  prepare an optional Theme Check starter pull request.
+
 - Review blocked coding tasks independently of intake, verify merged dependencies
   and timed-out CI, retry missing handoffs and group persistent operator notices.
   Generated maintenance jobs now use the name required for queue recovery.

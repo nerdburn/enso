@@ -14,9 +14,10 @@ set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=/dev/null
 . "$here/common.sh"   # workflow.env plus sync_base, ticket, gist, operator
-cmd="${1:?usage: lore-bridge.sh dispatch|maintain|transition|queue-preview|pick-preview|worker-gate|worker-status}"
+cmd="${1:?usage: lore-bridge.sh dispatch|maintain|transition|queue-preview|pick-preview|shopify-readiness|worker-gate|worker-status}"
 
 case "$cmd" in
+  shopify-readiness) exec python3 -I "$here/shopify_theme.py" readiness ;;
   worker-gate|worker-status) exec python3 "$here/worker_health.py" "${cmd#worker-}" ;;
 esac
 
@@ -40,6 +41,9 @@ sys.exit(0 if active < int(sys.argv[1]) else 1)' "$WORKFLOW_WIP_LIMIT"
 }
 
 if [ "$cmd" = maintain ]; then
+  if [ "${WORKFLOW_QA_PLATFORM:-web}" = shopify ]; then
+    python3 -I "$here/shopify_theme.py" sweep >&2 || echo "Shopify cleanup deferred" >&2
+  fi
   export WORKER_ACCESS=clear
   if [ -n "${WORKFLOW_HEALTH_JOBS:-}" ] && ! python3 "$here/worker_health.py" maintain; then
     if [ "${WORKFLOW_WORKER_HEALTH:-shadow}" = on ]; then WORKER_ACCESS=hold; fi
@@ -222,6 +226,10 @@ if [ "$cmd" = dispatch ] || [ "$cmd" = pick-preview ]; then
   fi
   if [ -n "${LORE_QUEUE_LABEL:-}" ] && [ "${WORKFLOW_PICK_WAITING_MAX:-3}" != off ] &&
       (( waiting >= ${WORKFLOW_PICK_WAITING_MAX:-3} )); then
+    LORE_MAX_NEW=0
+  fi
+  if (( LORE_MAX_NEW > 0 )) && [ "${WORKFLOW_QA_PLATFORM:-web}" = shopify ] &&
+      ! python3 -I "$here/shopify_theme.py" capacity >&2; then
     LORE_MAX_NEW=0
   fi
   # The picker may replenish the queue. The bridge still owns claims and admission.

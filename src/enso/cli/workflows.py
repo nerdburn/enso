@@ -425,9 +425,9 @@ def queue(
 
 @workflow_app.command("asset")
 def asset(name: str, as_json: bool = JSON_FLAG) -> None:
-    """Print a standalone coding integration script from the installed release."""
-    if name not in ("queue-adapter", "worker-cli"):
-        fail(["asset must be queue-adapter or worker-cli"], as_json=as_json)
+    """Print a coding integration script or prompt from the installed release."""
+    if name not in ("queue-adapter", "worker-cli", "qa-shopify.md"):
+        fail(["asset must be queue-adapter, worker-cli or qa-shopify.md"], as_json=as_json)
     script = (Path(__file__).parents[1] / "bundled" / "coding" / name).read_text(encoding="utf-8")
     if as_json:
         echo_json({"name": name, "source": script})
@@ -482,3 +482,32 @@ def ios_preflight(
             typer.echo(f"- {issue}")
     if result["status"] != "available":
         raise typer.Exit(1)
+
+
+@workflow_app.command("shopify-starter")
+def shopify_starter(
+    repo: str,
+    base: str = "main",
+    open_pr: bool = typer.Option(False, "--open-pr"),
+    as_json: bool = JSON_FLAG,
+) -> None:
+    """Preview missing theme checks in a temporary clone. --open-pr pushes one starter branch."""
+    import subprocess
+
+    from ..shopify_starter import starter
+
+    try:
+        data = starter(repo, base, open_pr=open_pr)
+    except OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError:
+        fail(
+            ["Cannot prepare Shopify starter. Check repository access, files and Theme Check."],
+            as_json=as_json,
+        )
+    if as_json:
+        echo_json(data)
+    else:
+        typer.echo(", ".join(data["added"]) or "All starter files are present.")
+        if "baseline" in data:
+            typer.echo(data["baseline"])
+        if "pr" in data:
+            typer.echo(data["pr"])

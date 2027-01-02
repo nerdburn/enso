@@ -17,8 +17,11 @@ from .transport_registry import TRANSPORTS
 
 Data = dict[str, Any]
 FIELDS = "template config chat workspaces extensions"
-BUILTINS = {"assistant@1", "coding@1"}
-WORKFLOWS = {"basic@1", "dev@1", "coding@1", "mobile@1", "custom@1"}
+SHOPIFY = "shopify-coding@1"
+THEME_CHECK = "shopify theme check --fail-level error"
+CODING_WORKFLOWS = {"coding@1", "mobile@1", SHOPIFY}
+BUILTINS = {"assistant@1", "coding@1", SHOPIFY}
+WORKFLOWS = {"basic@1", "dev@1", *CODING_WORKFLOWS, "custom@1"}
 
 
 def digest(value: object) -> str:
@@ -156,12 +159,18 @@ def validate_project(project: Data) -> None:
     workflow = project.setdefault("workflow", "basic@1")
     if workflow not in WORKFLOWS:
         raise ValueError("unknown workflow")
+    if workflow == SHOPIFY:
+        project.setdefault("base", "main")
+        project.setdefault("setup", "true")
+        checks = obj(project.setdefault("checks", {}))
+        if checks.setdefault("theme-check", THEME_CHECK) != THEME_CHECK:
+            raise ValueError("shopify-coding requires the standard theme-check")
     if workflow == "custom@1":
         obj(project["definition"], "stages paths default_path hooks max_concurrency protect_tests")
         obj(project["prompts"])
     elif "definition" in project or "prompts" in project:
         raise ValueError("only custom@1 accepts definition and prompts")
-    if "repository" in project or workflow in {"dev@1", "coding@1", "mobile@1"}:
+    if "repository" in project or workflow in {"dev@1", *CODING_WORKFLOWS}:
         if not re.fullmatch(
             r"[A-Za-z0-9][\w.-]*/[A-Za-z0-9][\w.-]*", project.get("repository", ""), re.ASCII
         ):
@@ -177,7 +186,7 @@ def validate_project(project: Data) -> None:
         raise ValueError("invalid check commands")
     if workflow == "dev@1" and set(checks) != {"lint", "tests"}:
         raise ValueError("dev@1 needs lint and tests checks")
-    if workflow in {"coding@1", "mobile@1"} and not checks:
+    if workflow in CODING_WORKFLOWS and not checks:
         raise ValueError("coding projects need explicit build checks")
     if checks and workflow in {"basic@1", "custom@1"}:
         raise ValueError("use stage checks in a custom definition")
@@ -186,14 +195,43 @@ def validate_project(project: Data) -> None:
     _settings(project, workflow)
 
 
+def _shopify_settings(settings: Data) -> None:
+    store = settings.get("shopifyStore", "")
+    if not isinstance(store, str) or not re.fullmatch(
+        r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.myshopify\.com)?", store
+    ):
+        raise ValueError(
+            "settings.shopifyStore (SHOPIFY_FLAG_STORE) must identify one Shopify store"
+        )
+    settings["shopifyStore"] = store.split(".")[0] + ".myshopify.com"
+    if settings.get("previewDatabase", "off") != "off":
+        raise ValueError("Shopify themes share the live store and cannot isolate a database")
+    for key, default in (("previewLimit", 5), ("themeLimit", 20)):
+        value = settings.setdefault(key, default)
+        if type(value) is not int or not 1 <= value <= 100:
+            raise ValueError(f"{key} must be an integer from 1 to 100")
+    if settings["themeLimit"] <= settings["previewLimit"]:
+        raise ValueError("previewLimit must leave space for the live theme")
+    for key in ("clientPreview", "githubConnected"):
+        if type(settings.setdefault(key, False)) is not bool:
+            raise ValueError(f"{key} must be a boolean")
+    if settings.get("pickup") and not settings["githubConnected"]:
+        raise ValueError("verify Shopify GitHub integration before enabling pickup")
+
+
 def _settings(project: Data, workflow: str) -> None:
     settings = obj(
         project.get("settings", {}),
         "selection pickup activeTickets stageRuns signoff previewDatabase iosEvidence "
-        "lore approvers channel",
+        "lore approvers channel"
+        + (
+            " shopifyStore previewLimit themeLimit clientPreview githubConnected"
+            if workflow == SHOPIFY
+            else ""
+        ),
     )
-    if settings and workflow not in {"coding@1", "mobile@1"}:
-        raise ValueError("coding settings require coding@1 or mobile@1")
+    if settings and workflow not in CODING_WORKFLOWS:
+        raise ValueError("coding settings require a coding workflow")
     for k, choices in {
         "selection": ["goals", "queue"],
         "signoff": ["material", "off", "always"],
@@ -202,6 +240,8 @@ def _settings(project: Data, workflow: str) -> None:
     }.items():
         if k in settings and settings[k] not in choices:
             raise ValueError(f"invalid {k}")
+    if workflow == SHOPIFY:
+        _shopify_settings(settings)
     if "iosEvidence" in settings and workflow != "mobile@1":
         raise ValueError("iosEvidence requires mobile@1")
     if type(settings.get("pickup", False)) is not bool:
@@ -255,13 +295,15 @@ def validate(spec: Data) -> None:
         if key in keys:
             raise ValueError("duplicate project key across workspaces")
         keys.add(key)
+        if spec["template"] == SHOPIFY:
+            project.setdefault("workflow", SHOPIFY)
         validate_project(project)
-        if project["workflow"] in ("coding@1", "mobile@1"):
+        if project["workflow"] in CODING_WORKFLOWS:
             bound = workspaces[ws].get("channels", [])
             if not bound or project.get("settings", {}).get("channel", bound[0]) not in bound:
                 raise ValueError("coding requires a Slack channel bound to its own workspace")
-    if spec["template"] == "coding@1" and not keys:
-        raise ValueError("coding@1 needs a project in workspaces.WORKSPACE.projects")
+    if spec["template"] in {"coding@1", SHOPIFY} and not keys:
+        raise ValueError(f"{spec['template']} needs a project in workspaces.WORKSPACE.projects")
     obj(spec.setdefault("extensions", {}))
 
 
@@ -329,7 +371,7 @@ class Plan:
                     repository=p.get("repository"),
                     base=p.get("base"),
                     enabled=False,
-                    bundle=script_version() if p["workflow"] in ("coding@1", "mobile@1") else None,
+                    bundle=script_version() if p["workflow"] in CODING_WORKFLOWS else None,
                     settings=p.get("settings", {}),
                     pickup=p.get("settings", {}).get("pickup", False),
                 )
@@ -351,6 +393,8 @@ def resolve(name: str, attached: bool, selected: Data, raw: Data, *, identity: s
     base: Data = {}
     if not isinstance(template, str):
         raise ValueError("invalid template")
+    if template == "shopify-coding":
+        template = SHOPIFY
     if template not in BUILTINS:
         if not re.fullmatch(r"[a-z][a-z0-9-]{0,47}@1", template):
             raise ValueError("invalid template")

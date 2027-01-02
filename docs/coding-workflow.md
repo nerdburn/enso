@@ -42,7 +42,7 @@ and `enso doctor --attention` in the intended home.
 | `WORKFLOW_AGENT`, `WORKFLOW_REVIEW_AGENT` | provider/model/effort. Default claude/opus/high with model and effort from `DEFAULT_MODEL` and `DEFAULT_EFFORT` when set. Review inherits the stage agent. |
 | `WORKFLOW_SETUP`, `WORKFLOW_CHECKS` | Setup defaults to `npm ci`. Checks use one `name: command` per line. Defaults are lint via `npm run lint` and tests via `npm test`. Remote build checks run in the sandbox. |
 | `WORKFLOW_CHECK_TIMEOUT`, `WORKFLOW_CI_WAIT` | Seconds per check (1200) and waiting for PR CI (2700). |
-| `WORKFLOW_QA_PLATFORM`, `WORKFLOW_QA_LOCAL` | Platform web (default) or ios. Local QA off (default) or fallback for an unusable preview. |
+| `WORKFLOW_QA_PLATFORM`, `WORKFLOW_QA_LOCAL` | Platform web (default), ios or [shopify](#shopify-themes). Local QA off (default) or fallback for an unusable preview. |
 | `WORKFLOW_SHARED_CI` | shadow observes common failures (default), on coordinates one repair, off skips. |
 
 In PROJECT.md, `protect_tests` defaults to true. False allows ordinary test
@@ -389,6 +389,112 @@ strict branch rules and the exact status on the merged PR head for the current
 base tip. Both require existing evidence. Neither starts a build, publishes
 a status or checks the current production database. Configure separate
 repository CI when changes outside Enso also need automated tests.
+
+## Shopify themes
+
+Use the [Shopify project template](creation.md#shopify-theme-projects) for a
+root-level theme repository. The shared pipeline runs
+`shopify theme check --fail-level error` at Build. Install Shopify CLI
+(tested with 5.2.9) on the orchestrator and wherever this check runs.
+Install Playwright in QA. Workers need the preview URL and theme ID only.
+Keep the Theme Access token on the orchestrator, preferably in the project
+directory beside `workflow.env` as `shopify.token`, an owner-only regular
+file (mode 600). This overrides `SHOPIFY_CLI_THEME_TOKEN` in the process
+environment. The CLI probe needs access to the same token as the service.
+Do not pass it to workers or include it in the workflow package.
+
+### Prepare the repository
+
+Run the starter from a trusted operator machine with GitHub CLI access
+and Shopify CLI available. The first command uses a temporary clone and
+prints the proposed files and baseline. The second explicitly pushes
+`enso/shopify-starter` and opens one PR if files are missing.
+
+```sh
+enso workflow shopify-starter example/storefront --base main --json
+enso workflow shopify-starter example/storefront --base main --open-pr
+```
+
+The default base is `main`. Existing files stay intact. The starter adds
+missing `.shopifyignore`, `.github/workflows/theme-check.yml` and
+`.theme-check.yml`. It ignores stock errors by rule and file, which can
+also hide future occurrences of that rule in the same file. Review each
+exception before merging. The starter reruns Theme Check before pushing.
+Require the check on the base branch in GitHub.
+
+### Connect and verify the store
+
+The owner connects the intended branch in the
+[Shopify GitHub integration](https://shopify.dev/docs/storefronts/themes/tools/github)
+and publishes that connected theme once. Merging to that branch can now
+update the live storefront. Shopify synchronizes editor changes back to Git.
+Enso never runs a live-theme push or publish. Keep pickup paused until the
+owner confirms this connection, checks are green and a preview has been tested.
+
+Run either check after fetching the remote base into the project checkout.
+
+```sh
+enso fleet shopify-readiness iris --project SHOP --json
+# Or on the target, from the installed project directory
+./lore-bridge.sh shopify-readiness
+```
+
+The probe lists themes and pulls the current live theme into temporary
+storage. It compares theme files against the remote base commit, allowing
+differences only in `config/settings_data.json` and direct `templates/*.json`.
+It checks the presence of the CI workflow, the owner confirmation and both
+[theme limits](https://help.shopify.com/en/manual/online-store/themes/adding-themes).
+A nonzero exit means at least one check failed. Matching files alone cannot
+prove the Shopify app is connected. Dispatch rechecks access and slots before
+admission and continues servicing existing claims when full.
+
+### Adopt on an existing coding project
+
+Pause pickup, drain running stages and save the previous project, jobs,
+settings and script pin. Upgrade just the project's
+[standard script package](fleet.md#versioned-project-workflows). Preserve
+the existing repository, branch, board, routing and approval policy. Use
+the following exports in the private project settings, with your own store.
+New installations render them from the template.
+
+```sh
+export WORKFLOW_QA_PLATFORM=shopify SHOPIFY_FLAG_STORE=example.myshopify.com
+export WORKFLOW_SETUP=true WORKFLOW_CHECKS='theme-check: shopify theme check --fail-level error'
+export WORKFLOW_PREVIEW_DB=off WORKFLOW_MERGE_REFRESH=off
+export FLEET_CI_WORKFLOW=theme-check.yml FLEET_VERCEL_PROJECT=off
+export FLEET_NEON_ENV=off FLEET_MIGRATION_WORKFLOW=off
+export WORKFLOW_SHOPIFY_PREVIEW_LIMIT=5 WORKFLOW_SHOPIFY_THEME_LIMIT=20
+export WORKFLOW_SHOPIFY_CLIENT_PREVIEW=off WORKFLOW_SHOPIFY_GITHUB=off
+```
+
+Verify setup and the Build check in `PROJECT.md`. Set the QA job's platform
+instructions from `enso workflow asset qa-shopify.md`, removing any Vercel
+discovery instructions. Require all workers to leave store operations to
+the orchestrator. Set `WORKFLOW_SHOPIFY_GITHUB=on` only after confirming the
+connection. Run readiness, then pilot one reviewed task. Keep maintenance
+enabled independently of dispatch. To roll back, pause again, clean up
+owned previews for closed PRs and restore the prior pin, settings and jobs.
+
+### Preview lifecycle
+
+Publish checks the PR repository, branch, base and exact commit, then
+uploads tracked theme files to a new unpublished `enso/TASK-123` theme.
+The PR comment and stage output include the ID and URL. Use a private
+repository when preview links are confidential. QA verifies the actual
+theme ID and role in a clean browser with cookies enabled. **Previews
+share live products, customer data and checkout.** Never submit a form,
+place an order or use a customer account. Escalate password walls and
+external app or checkout behavior. Test access in a client-equivalent
+browser before enabling `WORKFLOW_SHOPIFY_CLIENT_PREVIEW=on`. Otherwise
+signoff links to the PR. A changed base requires fresh Build and QA.
+
+The orchestrator records ownership under `state/shopify/STORE/`. Revisions
+reuse the recorded numeric ID. Verified merges trigger cleanup. Maintenance
+also checks closed or merged PRs. A matching name alone never authorizes
+a write or deletion. Investigate renamed or orphaned previews manually,
+including a crash before the first receipt. All `enso/` names count against
+the preview cap. The per-store lock covers projects on the same host and
+OS account. Assign one orchestrator per store to avoid competing writers.
 
 ## Preview databases
 

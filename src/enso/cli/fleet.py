@@ -347,3 +347,56 @@ def ios_readiness(
     show(result, as_json)
     if result["status"] != "ready":
         raise typer.Exit(1)
+
+
+@fleet_app.command("shopify-readiness")
+def shopify_readiness(
+    name: str, project: str = typer.Option(..., "--project"), as_json: bool = JSON_FLAG
+) -> None:
+    """Inspect the pinned Shopify project's store, theme drift and capacity."""
+    import json
+
+    from .. import fleet_target
+
+    try:
+        agent = fleet.inventory()[name]
+        if agent.identity:
+            fleet.verify_owner(agent)
+        pin = fleet_workflow.assignments(agent)[project]
+        ws = pin["workspace"]
+        fleet_target.scope(ws, project)
+        result = json.loads(
+            fleet.remote(
+                agent,
+                f'cd "$ENSO_HOME/workspaces/{ws}/projects/{project}" && '
+                '(./lore-bridge.sh shopify-readiness || test "$?" = 1)',
+                timeout=360,
+            )
+        )
+        checks = result["checks"]
+        labels = {
+            "store": "Shopify store",
+            "liveTheme": "Live theme",
+            "themeSlots": "Theme slots",
+            "themeCheck": "Theme Check workflow",
+            "githubConnected": "GitHub integration confirmed",
+        }
+        rows = {
+            label: {"state": "ready" if checks[key] is True else "blocked", "detail": key}
+            for key, label in labels.items()
+        }
+        ready = all(checks[key] is True for key in labels)
+        data = {
+            "status": "ready" if ready else "blocked",
+            "checks": rows,
+            "themes": int(result["themes"]),
+            "driftFiles": int(result["driftFiles"]),
+        }
+    except ERRORS:
+        fail(
+            ["Cannot inspect Shopify. Check the project pin, CLI, token and fetched base."],
+            as_json=as_json,
+        )
+    show(data, as_json)
+    if not ready:
+        raise typer.Exit(1)

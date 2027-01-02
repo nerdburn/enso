@@ -23,7 +23,7 @@ from . import (
     maintenance,
 )
 from .config import Paths
-from .creation import Data, Plan, digest, projects
+from .creation import CODING_WORKFLOWS, Data, Plan, digest, projects
 
 
 def record(name: str, attached: bool) -> Path:
@@ -86,9 +86,7 @@ def _install(plan: Plan, installed: Data) -> None:
 
 def _attach(plan: Plan, ready: bool) -> None:
     a = plan.agent
-    keys = [
-        (ws, key) for ws, key, p in projects(plan.spec) if p["workflow"] in ("coding@1", "mobile@1")
-    ]
+    keys = [(ws, key) for ws, key, p in projects(plan.spec) if p["workflow"] in CODING_WORKFLOWS]
     release = creation_projects.script_version()
     if keys and not (fleet.directory() / "workflows/releases" / release).exists():
         fleet_workflow.prepare_coding(release)

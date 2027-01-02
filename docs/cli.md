@@ -37,6 +37,9 @@ inventory membership, `--dry-run --json` to preview or `--resume` to continue.
 [Fleet management](fleet.md) for destinations, setup presets, and retries.
 Use [`enso fleet ios-readiness`](coding-workflow.md#check-native-readiness) for a
 read-only native baseline check from the current host.
+For [Shopify themes](coding-workflow.md#shopify-themes), preview repository
+setup with `enso workflow shopify-starter OWNER/REPO` and inspect the installed
+project with `enso fleet shopify-readiness NAME --project SHOP`.
 
 ## Operating
 

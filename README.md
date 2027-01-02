@@ -102,6 +102,7 @@ The pages here own technical behavior, configuration contracts, and development 
   instructions, the official skill catalog, and Playwright sessions and profiles.
 - [Phone](docs/phone.md) — optional voice calls through a phone broker.
 - [Extensions](docs/extensions.md) — install trusted local hooks, services and workspace content.
+- [Shopify theme projects](docs/creation.md#shopify-theme-projects) — create a theme agent with `--template shopify-coding`, check readiness and manage unpublished previews.
 - [Coding workflow settings](docs/coding-workflow.md) — build the standard scripts with `enso fleet prepare-coding` and configure goals, workers, merge checks, Slack routing and approvals.
 - [Fleet management](docs/fleet.md) — create and enroll agents, inspect chat and preset readiness, and reapply setup from an operator laptop.
 - [Web viewer](docs/web.md) and [CLI reference](docs/cli.md) — seeing and operating Enso.

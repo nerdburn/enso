@@ -72,6 +72,12 @@ fi
 mkdir -p "$here/state"
 python3 -c 'import json, sys; json.dump({"pr": sys.argv[1], "head": sys.argv[2], "branch": sys.argv[3]}, open(sys.argv[4], "w"))' \
   "$pr" "$head" "$branch" "$here/state/$ENSO_TASK.json"
+if [ "${WORKFLOW_QA_PLATFORM:-web}" = shopify ]; then
+  if ! preview_note="$(python3 -I "$here/shopify_theme.py" publish "$ENSO_TASK" "$pr" "$head" "$branch")"; then
+    result block "Shopify preview blocked. $preview_note"
+  fi
+  preview_note=$'\n'"$preview_note"
+fi
 result advance "Pushed ${head:0:8} to $branch: $pr" "Pull request: $pr
 Branch: $branch
 Head: ${head}${preview_note}"

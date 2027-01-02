@@ -387,3 +387,71 @@ def test_platform_alias_above_home_but_no_managed_symlink(operator, monkeypatch)
     assert load_config(Paths.from_env()).projects["OPS"].active is False
     with pytest.raises(ValueError, match="unsafe destination"):
         creation_projects.place(alias / "bad", b"unsafe")
+
+
+@pytest.mark.parametrize("fleet_args", [(), ("--fleet",)])
+def test_shopify_template(operator, monkeypatch, fleet_args):
+    if fleet_args:
+        defaults(destination={"local": True})
+    monkeypatch.setenv("SHOPIFY_CLI_THEME_TOKEN", SECRET)
+    (operator / ".git").mkdir()
+    monkeypatch.setattr(creation_projects, "checkout", lambda paths, key, row: operator)
+    definition(
+        workspaces={
+            "studio": {
+                "channels": ["C111"],
+                "projects": {
+                    "SHOP": {
+                        "repository": "example/store",
+                        "settings": {"shopifyStore": "example"},
+                    },
+                    "WEB": {
+                        "workflow": "coding@1",
+                        "repository": "example/site",
+                        "checks": {"unit": "true"},
+                    },
+                },
+            }
+        }
+    )
+    apply(operator, "--template", "shopify-coding", "--no-service", *fleet_args)
+    paths = Paths.from_env()
+    project = paths.project("studio", "SHOP")
+    env = (project / "workflow.env").read_text()
+    assert (
+        "WORKFLOW_QA_PLATFORM=shopify" in env and "SHOPIFY_FLAG_STORE=example.myshopify.com" in env
+    )
+    assert "WORKFLOW_BASE=main" in env and "WORKFLOW_SHOPIFY_PREVIEW_LIMIT=5" in env
+    assert "FLEET_CI_WORKFLOW=theme-check.yml" in env and "WORKFLOW_SETUP=true" in env
+    assert "WORKFLOW_SHOPIFY_CLIENT_PREVIEW=off" in env and "LORE_MAX_NEW=0" in env
+    assert (
+        SECRET not in env and SECRET not in provision.record("iris", bool(fleet_args)).read_text()
+    )
+    assert (project / "shopify_theme.py").is_file()
+    assert creation.THEME_CHECK in (project / "PROJECT.md").read_text()
+    assert not load_config(paths).projects["SHOP"].active
+    qa = (paths.workspace_jobs("studio") / "shop-qa/JOB.md").read_text()
+    assert "Playwright" in qa and "Never place an order" in qa and "Shopify.theme.id" in qa
+    assert "SHOPIFY" not in (paths.project("studio", "WEB") / "workflow.env").read_text()
+    if fleet_args:
+        assert "SHOP" in fleet_workflow.assignments(fleet.inventory()["iris"])
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {},
+        {"shopifyStore": "https://example.com"},
+        {"shopifyStore": "a.myshopify.com.invalid"},
+        {"shopifyStore": "example", "previewLimit": True},
+        {"shopifyStore": "example", "themeLimit": 5},
+        {"shopifyStore": "example", "clientPreview": "on"},
+        {"shopifyStore": "example", "previewDatabase": "isolated"},
+        {"shopifyStore": "example", "pickup": True, "lore": "sample"},
+    ],
+)
+def test_invalid_shopify_settings(settings):
+    with pytest.raises(ValueError):
+        creation.validate_project(
+            dict(workflow=creation.SHOPIFY, repository="example/store", settings=settings)
+        )

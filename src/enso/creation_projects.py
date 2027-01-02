@@ -13,7 +13,7 @@ from pathlib import Path
 
 from . import __version__, fleet_target, fleet_workflow, frontmatter, maintenance, workflow_setup
 from .config import Config, Paths, parse_project
-from .creation import Data, digest, projects
+from .creation import CODING_WORKFLOWS, SHOPIFY, THEME_CHECK, Data, digest, projects
 
 RECOVERY_PROMPT = """
 When your only blocker is another task's pull request in this same project,
@@ -23,6 +23,14 @@ completed task and GitHub before resuming. For a missing prerequisite, use
 `Operator: [worker-access] ...`, `[sandbox-db]`, `[environment]`, `[document]`,
 `[lore]` or `[evidence]` with the specific check needed. Ask a plain question
 for decisions or multiple conditions. Keep credentials out of the message.
+"""
+
+SHOPIFY_SAFETY = """
+Only work on theme files in Git. Enso manages the unpublished preview. Never run
+Shopify write commands, change store settings, publish a theme or request store tokens.
+Previews share live products, customers and checkout. Never place an order, submit a
+real form, log in as a customer or change customer data. Flag app embeds, checkout
+and other settings outside the theme for the store owner.
 """
 
 PROMPTS = {
@@ -94,7 +102,7 @@ def definition(row: Data, key: str, repo: Path | None) -> Data:
     from .cli.workflows import preset
 
     wf = row["workflow"]
-    if wf in {"coding@1", "mobile@1"}:
+    if wf in CODING_WORKFLOWS:
         entry = coding_definition(row)
     elif wf == "custom@1":
         entry = row["definition"].copy()
@@ -125,7 +133,7 @@ def validate_definition(ws: str, key: str, row: Data) -> list[str]:
         raise ValueError(f"invalid project definition or missing stage prompts for {key}")
 
     names = [s.name for s in project.stages if not s.human]
-    if row["workflow"] in ("coding@1", "mobile@1"):
+    if row["workflow"] in CODING_WORKFLOWS:
         names.append("lore-maintenance")
         if row.get("settings", {}).get("lore"):
             names.append("lore-dispatch")
@@ -191,6 +199,22 @@ def environment(spec: Data, ws: str, key: str, row: Data, repo: Path) -> str:
         ),
         TZ=spec["config"].get("timezone", "UTC"),
     )
+    if row["workflow"] == SHOPIFY:
+        values.update(
+            WORKFLOW_QA_PLATFORM="shopify",
+            SHOPIFY_FLAG_STORE=s["shopifyStore"],
+            WORKFLOW_SHOPIFY_PREVIEW_LIMIT=s["previewLimit"],
+            WORKFLOW_SHOPIFY_THEME_LIMIT=s["themeLimit"],
+            WORKFLOW_SHOPIFY_CLIENT_PREVIEW="on" if s["clientPreview"] else "off",
+            WORKFLOW_SHOPIFY_GITHUB="on" if s["githubConnected"] else "off",
+            WORKFLOW_MERGE_REFRESH="off",
+            WORKFLOW_SETUP=row["setup"],
+            WORKFLOW_CHECKS="theme-check: " + THEME_CHECK,
+            FLEET_CI_WORKFLOW="theme-check.yml",
+            FLEET_VERCEL_PROJECT="off",
+            FLEET_NEON_ENV="off",
+            FLEET_MIGRATION_WORKFLOW="off",
+        )
     if s.get("lore"):
         cli = Path(shutil.which("lore") or Path.home() / ".local/bin/lore")
         values["LORE_BIN"] = str(cli)
@@ -268,16 +292,23 @@ def configure(config: Config, spec: Data) -> list[str]:
             raise ValueError(f"{key} failed project validation: {problems[0]}")
         updated = replace(config, projects={**config.projects, key: project})
         prompts = {**BASIC_PROMPTS, **PROMPTS, **row.get("prompts", {})}
-        if row["workflow"] in {"coding@1", "mobile@1"}:
+        if row["workflow"] in CODING_WORKFLOWS:
             for stage in ("build", "review", "qa"):
                 prompts[stage] += RECOVERY_PROMPT
+        if row["workflow"] == SHOPIFY:
+            for stage in ("pm", "build", "review"):
+                prompts[stage] += SHOPIFY_SAFETY
+            prompts["qa"] += (Path(__file__).parent / "bundled/coding/qa-shopify.md").read_text()
+            missing.append(
+                f"{key}: verify Shopify CLI, Theme Access, GitHub sync and preview access"
+            )
         jobs = workflow_setup._job_changes(
             paths, config, project, prompts, [], updated, allow_identical=True
         )
         place(directory / "PROJECT.md", frontmatter.render(entry, "").encode())
         for path, change in jobs:
             place(path, change.after)
-        if row["workflow"] in {"coding@1", "mobile@1"} and repo:
+        if row["workflow"] in CODING_WORKFLOWS and repo:
             scheduled(updated, ws, key, row)
             coding_files(paths, spec, ws, key, row, repo)
             if not shutil.which("gh"):

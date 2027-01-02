@@ -8,6 +8,8 @@ provider access and setup presets are needed only for the operations that use th
 ## Create an agent
 
 Use [`enso create NAME --fleet`](creation.md) for a new, configured installation.
+For a [Shopify theme](coding-workflow.md#shopify-themes), add `--template shopify-coding`.
+Check the pinned project with `enso fleet shopify-readiness NAME --project SHOP --json`.
 The lower-level commands below retain the existing inventory and setup preset flow.
 
 Initialize the inventory once. Choose one destination for each new agent.

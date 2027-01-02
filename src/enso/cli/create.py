@@ -84,18 +84,25 @@ def _plan(
         if not raw.get("chat", {}).get("owner") and not defaults.get("chat", {}).get("owner"):
             settings["owner"] = typer.prompt("Owner chat user ID")
             raw.setdefault("chat", {})["owner"] = settings["owner"]
+        template = raw.get("template", defaults.get("template"))
+        shopify = template in ("shopify-coding", creation.SHOPIFY)
         if (
-            raw.get("template", defaults.get("template")) == "coding@1"
+            (template == "coding@1" or shopify)
             and not raw.get("workspaces")
             and not defaults.get("workspaces")
         ):
             key = typer.prompt("Project key").upper()
-            project = dict(
-                workflow="coding@1",
+            project: Data = dict(
+                workflow=creation.SHOPIFY if shopify else "coding@1",
                 repository=typer.prompt("GitHub owner/repo"),
-                base=typer.prompt("Base branch", default="develop"),
-                checks={"tests": typer.prompt("Test command")},
+                base=typer.prompt("Base branch", default="main" if shopify else "develop"),
             )
+            if shopify:
+                project["settings"] = {
+                    "shopifyStore": typer.prompt("Shopify store (.myshopify.com)")
+                }
+            else:
+                project["checks"] = {"tests": typer.prompt("Test command")}
             settings["guided"] = dict(
                 team=dict(
                     channels=[typer.prompt("Slack project channel ID")], projects={key: project}

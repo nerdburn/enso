@@ -136,6 +136,10 @@ case "$ENSO_TO_STAGE:${ENSO_BLOCK_KIND:-}:${ENSO_FROM_STAGE:-}" in
     if [ "${WORKFLOW_QA_PLATFORM:-web}" = ios ]; then
       ios_run="$(stage_output "$ref" qa | grep -oE 'https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/actions/runs/[0-9]+' \
         | grep -Fi "https://github.com/$WORKFLOW_REPO/actions/runs/" | head -1 || true)"
+    elif [ "${WORKFLOW_QA_PLATFORM:-web}" = shopify ]; then
+      if [ "${WORKFLOW_SHOPIFY_CLIENT_PREVIEW:-off}" = on ]; then
+        previews="$(python3 -I "$here/shopify_theme.py" link "$ref" "$pr" "$(state "$ref" head)")" || previews=""
+      fi
     elif [ -n "$pr" ]; then
       previews="$(gh pr view "$pr" -R "$WORKFLOW_REPO" --json comments \
       --jq '.comments[] | select(.author.login | test("vercel"; "i")) | .body' 2>/dev/null \
@@ -155,7 +159,7 @@ if reason := os.environ.get("SIGNOFF_REASON"):
 if asks:
     out += "\n\nBefore I ship it, can you confirm:\n" + "\n".join("• " + a for a in asks)
 links = [u for u in previews.split() if u]
-if links and os.environ.get("WORKFLOW_CLIENT_PREVIEWS"):
+if links and os.environ.get("WORKFLOW_QA_PLATFORM") != "shopify" and os.environ.get("WORKFLOW_CLIENT_PREVIEWS"):
     import subprocess
     sys.path.insert(0, os.environ["ENSO_HOOK_DIR"])
     from client_previews import client_links

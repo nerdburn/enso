@@ -70,7 +70,9 @@ Use separate installations for separate trust boundaries. Read
 and invitations yourself. This path uses the supplied owner directly.
 
 - `version` must be 1. Optional `name` must agree with the command.
-- `template` defaults to `assistant@1`. `coding@1` requires projects.
+- `template` defaults to `assistant@1`. `coding@1` and
+  `shopify-coding@1` require projects. The latter selects the Shopify workflow
+  on each project that omits `workflow`. Explicit choices win on mixed agents.
   `--template NAME@1` overrides the selection. Private templates are JSON
   data files at `templates/NAME@1.json` under `~/.config/enso` for standalone
   use or the selected fleet directory when attached. Include `version` and any
@@ -142,10 +144,11 @@ An optional `setup` command runs during worktree setup. Review all commands.
 | `basic@1` (default) | Basic task workflow, repository optional |
 | `dev@1` | Repository plus `lint` and `tests` commands in `checks` |
 | `coding@1` | Repository, named build checks and a bound Slack channel. PM, build, review, publish, QA, routing, optional signoff and merge |
+| `shopify-coding@1` | Shopify theme repository, store and bound Slack channel. Uses the coding stages with Theme Check, unpublished previews and base `main` by default. |
 | `mobile@1` | Same project requirements with native iOS evidence required for the same repository |
 | `custom@1` | Native `definition` with stages, optional paths, default_path, hooks, max_concurrency and protect_tests. Supply `prompts` keyed by stage for any missing nonhuman prompts |
 
-For coding and mobile, `settings` supports the following values.
+For coding, Shopify and mobile, `settings` supports the following values.
 
 | Key | Meaning and default |
 | --- | --- |
@@ -157,6 +160,37 @@ For coding and mobile, `settings` supports the following values.
 | `channel`, `approvers` | Bound workspace channel and list of member IDs. Default to the first channel and owner. |
 | `previewDatabase` | `off` by default. `isolated` requires the project's preview integration. |
 | `iosEvidence` | Mobile only, `required` |
+
+### Shopify theme projects
+
+For a new theme agent, use `enso create iris --template shopify-coding --dry-run`
+with your private agent definition. Add `--fleet` to attach the same agent to
+a fleet. The template alias resolves to `shopify-coding@1`. For one store on
+a mixed agent, set only that project's workflow. For example, place this
+entry inside the workspace's `projects` object.
+
+```json
+{
+  "SHOP": {
+    "repository": "example/storefront",
+    "workflow": "shopify-coding@1",
+    "settings": { "shopifyStore": "example.myshopify.com" }
+  }
+}
+```
+
+| Shopify-only setting | Value and default |
+| --- | --- |
+| `shopifyStore` | Required lowercase store handle or canonical `.myshopify.com` domain. No scheme, path or credentials. |
+| `previewLimit` | Maximum simultaneous Enso previews per store, default 5. Positive integer below `themeLimit`. |
+| `themeLimit` | Total theme slots including the live theme, default 20. Integer up to 100. Set this to the actual plan limit. |
+| `githubConnected` | Boolean, default false. Confirm the owner connected the live theme to the repository base before setting true. Required for pickup and merge. |
+| `clientPreview` | Boolean, default false. Allow the signoff message to include the preview after testing client access. |
+
+The preset sets `setup` to the shell command `true` unless overridden. It
+requires `theme-check` and accepts extra checks. Leave `previewDatabase` off.
+Keep Theme Access credentials out of definitions. Follow
+[Shopify setup and verification](coding-workflow.md#shopify-themes) before activation.
 
 ## Review, apply and resume
 
