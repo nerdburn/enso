@@ -1,5 +1,7 @@
 # Install
 
+For repeatable standalone or fleet setup, see [Create one agent](creation.md).
+
 To create or enroll several installations from one laptop, see [Fleet management](fleet.md).
 
 ## Requirements

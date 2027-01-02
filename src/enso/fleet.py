@@ -183,7 +183,12 @@ def allocate(a: Agent) -> None:
         raise ValueError("VM name already exists outside this creation; use fleet add")
 
 
-def install(a: Agent) -> None:
+def install(a: Agent, *, version: str | None = None) -> None:
+    if version and not re.fullmatch(r"\d+\.\d+\.\d+", version):
+        raise ValueError("invalid install version")
+    installer = (
+        INSTALLER.replace("latest/download", "download/v" + version) if version else INSTALLER
+    )
     # Claim a fresh home before downloading. Noclobber and the persistent random
     # identity distinguish a retry from another operator's existing installation.
     script = f"""
@@ -203,7 +208,7 @@ fi
 if ! "$HOME/.local/bin/enso" --version >/dev/null 2>&1; then
     file=$(mktemp)
     trap 'rm -f "$file"' EXIT
-    curl -fsSL {INSTALLER} -o "$file"
+    curl -fsSL {installer} -o "$file"
     sh "$file" --home "$ENSO_HOME" --bin-dir "$HOME/.local/bin"
 fi"""
     remote(a, script, timeout=900)
@@ -442,6 +447,8 @@ def create(a: Agent, *, reconfigure: bool = False) -> dict[str, Any]:
     with editing() as agents:
         existing = agents.get(a.name)
         if existing:
+            if existing.pending.startswith("enso create "):
+                raise ValueError("creation in progress. Use " + existing.pending)
             if not existing.identity or (existing.host, existing.provider, existing.preset) != (
                 a.host,
                 a.provider,

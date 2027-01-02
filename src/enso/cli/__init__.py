@@ -53,6 +53,7 @@ from .common import (
     run,
 )
 from .connect import connect_app
+from .create import create, receiver
 from .extensions import extension_app
 from .fleet import fleet_app
 from .heartbeat import heartbeat_app
@@ -80,6 +81,8 @@ service_app = typer.Typer(
     no_args_is_help=True, help="The launchd/systemd unit running `enso serve`."
 )
 app.command("setup")(setup_wizard)
+app.command("create")(create)
+app.command("_create-home", hidden=True)(receiver)
 app.add_typer(client_app, name="client")
 app.add_typer(fleet_app, name="fleet")
 app.add_typer(extension_app, name="extension")

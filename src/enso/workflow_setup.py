@@ -222,6 +222,8 @@ def _job_changes(
     prompts: dict[str, str],
     old_jobs: list[jobs.Job],
     changed: Config,
+    *,
+    allow_identical: bool = False,
 ) -> list[tuple[Path, Change]]:
     """One disabled job per stage a job serves: models for agent stages, none for the engine's."""
     workspace = config.workspaces.get(project.workspace)
@@ -233,7 +235,7 @@ def _job_changes(
             continue  # a person moves it; no job serves a human stage
         path = paths.workspace_jobs(project.workspace) / f"{project.key.lower()}-{stage.name}"
         path = path / "JOB.md"
-        if path.exists() and path not in retired:
+        if path.exists() and path not in retired and not allow_identical:
             raise ValueError(
                 f"preserving existing {path}; choose another job name or edit it directly"
             )
@@ -252,6 +254,8 @@ def _job_changes(
                 else {"provider": agent.provider, "model": agent.model, "effort": agent.effort}
             )
         text = _job_text(path, fields, prompts[stage.name], changed)
+        if allow_identical and path.exists() and path.read_bytes() != text:
+            raise ValueError("job changed while resuming creation")
         result.append((path, _change(paths, path, text)))
     return result
 

@@ -7,6 +7,9 @@ All notable changes to Enso are documented here, following
 
 ### Added
 
+- Create a standalone or fleet agent with `enso create`, preview private definitions
+  and resume interrupted setup by name.
+
 - Recover interrupted coding workers and verify external merges against Git and CI.
 
 - Build the standard coding workflow from Enso with `enso fleet prepare-coding`.

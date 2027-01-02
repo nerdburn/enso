@@ -206,10 +206,14 @@ def prepare_coding(name: str, version: str = __version__) -> dict[str, str]:
         raise ValueError("invalid workflow release name")
     if version not in {__version__, "0.10.1", "0.11.0"}:
         raise ValueError("unsupported coding runtime")
+    return _store_release(name, version, coding_scripts())
+
+
+def coding_scripts() -> dict[str, str]:
     root = Path(__file__).parent / "bundled/coding"
     scripts = {key: (root / "standard" / key).read_text(encoding="utf-8") for key in CODING_SCRIPTS}
     scripts["queue_health.py"] = (root / "queue-adapter").read_text(encoding="utf-8")
-    return _store_release(name, version, scripts)
+    return scripts
 
 
 def prepare_queue(source: str, name: str) -> dict[str, Any]:

@@ -51,6 +51,9 @@ adds or deletes encrypted credentials for agents and jobs.
 
 ## Get started
 
+For repeatable installations, [create one agent](docs/creation.md) locally or on a VM.
+Add `--fleet` to use private fleet defaults.
+
 Enso is in pre-1.0 beta and runs on macOS and Linux. You need an authenticated agent
 CLI and a Slack app or Telegram bot; the release installer supplies Python and uv
 when needed. Optional [browser work](docs/browser.md) uses Node.js, Playwright CLI, and

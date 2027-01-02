@@ -30,6 +30,9 @@ that is not UTF-8 is refused too.
 
 ## Fleet
 
+[`enso create NAME`](creation.md) creates a fresh installation. Add `--fleet` for
+inventory membership, `--dry-run --json` to preview or `--resume` to continue.
+
 `enso fleet init|add|create|list|status|remove` operates on the laptop inventory. See
 [Fleet management](fleet.md) for destinations, setup presets, and retries.
 Use [`enso fleet ios-readiness`](coding-workflow.md#check-native-readiness) for a

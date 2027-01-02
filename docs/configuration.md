@@ -14,6 +14,9 @@ even when no binding selects it. Configuration writes validate this before savin
 
 ## Configuration ownership
 
+[Creation inputs](creation.md) are operator files for new installations only.
+Existing installations keep their own settings.
+
 | Setting | Owning file |
 | --- | --- |
 | Transports, bindings, defaults, providers, and service options | Home `config.json` |

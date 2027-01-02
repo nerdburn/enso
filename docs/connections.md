@@ -1,5 +1,8 @@
 # Connecting a chat account
 
+[Agent creation](creation.md) can use an operator-supplied ID with token references.
+Check the access rules below before approving the binding.
+
 `enso setup` guides a fresh local home through provider choices and private chat pairing.
 Hosted setup can use the same receivers through `enso connect`. Neither flow logs into a
 provider account or starts a provider during pairing. Provider subscription login remains

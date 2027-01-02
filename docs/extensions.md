@@ -9,6 +9,8 @@ outside the package so they don't invalidate its digest.
 
 ## Install and verify
 
+[Agent creation](creation.md) can include reviewed packages by name and digest.
+
 Create a folder with an `extension.json` like this, substituting the exact
 Enso versions you tested. Add an executable file named `guard` with a shebang.
 

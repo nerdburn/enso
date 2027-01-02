@@ -1187,7 +1187,13 @@ def _ios_project(project: ProjectConfig) -> bool:
 
 
 def parse_project(
-    paths: Paths, workspace: str, key: str, entry: dict, problems: list[str]
+    paths: Paths,
+    workspace: str,
+    key: str,
+    entry: dict,
+    problems: list[str],
+    *,
+    check_checkout: bool = True,
 ) -> ProjectConfig:
     """Validate PROJECT.md fields with ownership supplied only by its location."""
     where = str(paths.project(workspace, key) / "PROJECT.md")
@@ -1203,7 +1209,7 @@ def parse_project(
             problems.append(f"{where}.repo must be a path")
         else:
             repo = Path(repo_raw).expanduser()
-            if not repo.is_dir() or not (repo / ".git").exists():
+            if check_checkout and (not repo.is_dir() or not (repo / ".git").exists()):
                 problems.append(f"{where}.repo {repo} is not a directory holding a Git repository")
     stages = parse_stages(entry.get("stages"), f"{where}.stages", problems)
     setup = entry.get("setup")
