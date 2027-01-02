@@ -410,8 +410,17 @@ def queue(
         f"{key}  {report['active']} active  {report['waiting']} waiting  "
         f"{report['reserved']} reserved  {report['available']} available"
     )
+    latest = {
+        int(event): group["status"]
+        for group in report["blocker_review"].get("groups", [])
+        for event in group["events"]
+    }
     for item in report["items"]:
-        typer.echo(f"{item['ref']}  {item['kind']}  {item['status']}  attempts={item['attempts']}")
+        outcome = latest.get(item["event"])
+        detail = f"  last-review={outcome}" if outcome else ""
+        typer.echo(
+            f"{item['ref']}  {item['kind']}  {item['status']}  attempts={item['attempts']}{detail}"
+        )
 
 
 @workflow_app.command("asset")

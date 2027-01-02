@@ -32,10 +32,28 @@ if __name__ == "__main__":
         result = report(True)
         print(json.dumps(result["action"]), file=sys.stderr)
         if result.get("native_retries"):
+            if result["action"]["outcome"] in ("busy", "held"):
+                print("skip")
+                sys.exit(0)
             print("native")
-            for item in result["items"]:
-                if item["kind"] in {"worker-interrupted", "integration-pending"} and item["status"] == "escalated":
-                    print(item["ref"], item["event"], item["kind"])
+            for alert in result.get("alerts", []):
+                print(alert["incident"], alert["status"], alert["cause"], ",".join(alert["refs"]))
+    elif sys.argv[1:2] == ["managed"]:
+        # Never suppress a notice if the matching maintenance job is absent or disabled.
+        name = os.environ["ENSO_WORKSPACE"] + ":" + os.environ["ENSO_PROJECT"].lower()
+        job = json.loads(subprocess.check_output([
+            os.environ["ENSO_BIN"], "job", "show", name + "-lore-maintenance", "--json"
+        ], text=True))
+        if (not job["enabled"] or job["problems"] or not job["schedule"]
+                or "maintain" not in (job["command"] or "")
+                or (job["last_run"] or {}).get("status") not in ("ok","running")):
+            sys.exit(1)
+        row = report()
+        managed = {"pr-dependency","ci-pending","worker-access","sandbox-db","lore",
+                   "document","environment","evidence"}
+        sys.exit(0 if "blocker_review" in row and any(
+            item["ref"] == sys.argv[2] and item["kind"] in managed for item in row["items"]
+        ) else 1)
     elif sys.argv[1:] == ["status"]:
         for item in report()["items"]:
             print(*(item[k] for k in ("ref", "event", "kind", "status", "attempts")))

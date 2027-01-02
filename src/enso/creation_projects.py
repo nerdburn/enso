@@ -15,6 +15,16 @@ from . import __version__, fleet_target, fleet_workflow, frontmatter, maintenanc
 from .config import Config, Paths, parse_project
 from .creation import Data, digest, projects
 
+RECOVERY_PROMPT = """
+When your only blocker is another task's pull request in this same project,
+use the exact block message `Operator: [merged-pr] APP-12 #24 into develop`.
+Substitute the actual ticket, PR number and base branch. Enso checks the
+completed task and GitHub before resuming. For a missing prerequisite, use
+`Operator: [worker-access] ...`, `[sandbox-db]`, `[environment]`, `[document]`,
+`[lore]` or `[evidence]` with the specific check needed. Ask a plain question
+for decisions or multiple conditions. Keep credentials out of the message.
+"""
+
 PROMPTS = {
     "pm": "Write the task brief, acceptance criteria, dependencies and any decisions still needed.",
     "qa": "Exercise the brief on the exact published preview. Report evidence and risks. "
@@ -116,7 +126,7 @@ def validate_definition(ws: str, key: str, row: Data) -> list[str]:
 
     names = [s.name for s in project.stages if not s.human]
     if row["workflow"] in ("coding@1", "mobile@1"):
-        names.append("lore-maintain")
+        names.append("lore-maintenance")
         if row.get("settings", {}).get("lore"):
             names.append("lore-dispatch")
     return [f"{key.lower()}-{name}" for name in names]
@@ -228,7 +238,7 @@ def coding_files(paths: Paths, spec: Data, ws: str, key: str, row: Data, repo: P
 def scheduled(config: Config, ws: str, key: str, row: Data) -> None:
     paths = config.paths
     script = paths.project(ws, key) / "lore-bridge.sh"
-    actions = ["maintain"]
+    actions = ["maintenance"]
     if row.get("settings", {}).get("lore"):
         actions.append("dispatch")
     for action in actions:
@@ -237,8 +247,8 @@ def scheduled(config: Config, ws: str, key: str, row: Data) -> None:
             name=f"{key}: {action}",
             schedule="*/5 * * * *",
             enabled=False,
-            command=shlex.join([str(script), action]),
-            timeout=300,
+            command=shlex.join([str(script), "maintain" if action == "maintenance" else action]),
+            timeout=1800 if action == "maintenance" else 300,
         )
         place(path, workflow_setup._job_text(path, fields, "", config))
 
@@ -258,6 +268,9 @@ def configure(config: Config, spec: Data) -> list[str]:
             raise ValueError(f"{key} failed project validation: {problems[0]}")
         updated = replace(config, projects={**config.projects, key: project})
         prompts = {**BASIC_PROMPTS, **PROMPTS, **row.get("prompts", {})}
+        if row["workflow"] in {"coding@1", "mobile@1"}:
+            for stage in ("build", "review", "qa"):
+                prompts[stage] += RECOVERY_PROMPT
         jobs = workflow_setup._job_changes(
             paths, config, project, prompts, [], updated, allow_identical=True
         )

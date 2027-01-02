@@ -170,8 +170,11 @@ def test_fleet_multiple_projects_disabled_and_pinned(operator, monkeypatch):
     scheduled = {
         j.dir_name: j for j in jobs_list if j.dir_name.startswith(("web-lore-", "app-lore-"))
     }
-    assert set(scheduled) == {"web-lore-maintain", "web-lore-dispatch", "app-lore-maintain"}
+    assert set(scheduled) == {"web-lore-maintenance", "web-lore-dispatch", "app-lore-maintenance"}
     assert all(not j.enabled and j.schedule == "*/5 * * * *" for j in scheduled.values())
+    assert scheduled["web-lore-maintenance"].command.endswith("lore-bridge.sh maintain")
+    assert scheduled["web-lore-maintenance"].timeout > 900
+    assert "[merged-pr]" in next(j.prompt for j in jobs_list if j.dir_name == "web-build")
     assert set(fleet_workflow.assignments(fleet.inventory()["iris"])) == {"WEB", "APP"}
 
 

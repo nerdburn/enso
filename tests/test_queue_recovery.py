@@ -536,3 +536,326 @@ async def test_existing_merge_limit_only_wakes_after_github_confirms(queue, monk
     state = "MERGED"
     assert (await policy.repair(config))["outcome"] == "resumed"
     assert tasks.get(paths, ref).stage == "merge"
+
+
+@pytest.fixture
+def coding(queue, monkeypatch):
+    policy, _ = queue
+    monkeypatch.setenv("WORKFLOW_REPO", "example/app")
+    edit_project(policy.paths, stages=["qa"], base="develop")
+    config = load_config(policy.paths)
+    return queue_recovery.Queue(policy.paths, config.projects["EN"], 6, True), config
+
+
+PR_URL = "https://github.com/example/app/pull/24"
+DEPENDENCY = "Operator: [merged-pr] APP-12 #24 into develop"
+
+
+def prerequisite(coding, *, url=PR_URL):
+    policy, config = coding
+    paths = policy.paths
+    t = tasks.create(
+        paths,
+        config,
+        "EN",
+        "Dependency",
+        actor="user:owner",
+        refs=[("url", url), ("lore", "APP-12")],
+    )
+    tasks.move(
+        paths, config, t.ref, "advance", actor="user:owner", run_id=None, message="Delivered"
+    )
+    assert tasks.get(paths, t.ref).stage == "done"
+
+
+def github(monkeypatch, **changes):
+    calls = []
+
+    async def run(cmd, cwd, **kwargs):
+        calls.append(cmd)
+        assert cmd[0] == "gh"
+        if cmd[1] == "pr":
+            assert cmd[3] == PR_URL
+            return json.dumps(
+                dict(
+                    url=PR_URL,
+                    baseRefName="develop",
+                    state="MERGED",
+                    reviewDecision="",
+                    labels=[],
+                    headRefOid="a" * 40,
+                    mergeCommit=dict(oid="b" * 40),
+                )
+                | changes
+            )
+        if "/compare/" in cmd[2]:
+            return json.dumps(dict(status="ahead", ancestor="b" * 40))
+        if "/check-runs" in " ".join(cmd):
+            assert "--paginate" in cmd and "--slurp" not in cmd
+            return json.dumps(dict(total_count=1, states=["completed"]))
+        assert cmd[2].endswith("/status")
+        return json.dumps(dict(total_count=0, state="pending"))
+
+    monkeypatch.setattr(recovery_probes, "_run", run)
+    return calls
+
+
+async def test_legacy_merge_dependency_reviews_whole_queue_and_throttles(coding, monkeypatch):
+    policy, config = coding
+    prerequisite(coding)
+    ref = block(
+        coding,
+        "Operator: the export (APP-8) needs APP-12 (PR #24) merged into develop first,"
+        " and #24 is still open with merge conflicts against develop in 8 files since #23"
+        " landed. Please get #24 updated and merged, then resume this task;"
+        " nothing has been built yet.",
+    )
+    tasks.add_ref(policy.paths, ref, "lore", "APP-8", actor="enso", run_id=None)
+    second = block(coding, DEPENDENCY, run="r2")
+    third = block(coding, "Operator: [document] approved copy", run="r3")
+    fourth = block(coding, "Please decide on the wording.", run="r4")
+    calls = github(monkeypatch)
+    assert not policy.status()["blocker_review"] and not calls
+    assert (await policy.repair(config)) == {"ref": ref, "outcome": "resumed"}
+    assert len(calls) == 2
+    report = policy.status()["blocker_review"]
+    assert {g["status"] for g in report["groups"]} == {"ready", "needs-adapter", "blocked"}
+    assert {r for g in report["groups"] for r in g["events"].values()} == {
+        ref,
+        second,
+        third,
+        fourth,
+    }
+    assert "wording" not in json.dumps(report)
+    assert (await policy.repair(config))["outcome"] == "idle"
+    assert len(calls) == 2
+    monkeypatch.setattr(queue_recovery.time, "time", lambda: report["checked_at"] + 901)
+    assert (await policy.repair(config))["ref"] == second
+    assert len(calls) == 4
+    assert (
+        tasks.get(policy.paths, third).stage == tasks.get(policy.paths, fourth).stage == "blocked"
+    )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "open",
+        "target",
+        "label",
+        "wrong-link",
+        "no-link",
+        "human",
+        "extra",
+        "attention",
+        "race",
+        "ancestry",
+        "full",
+        "error",
+    ],
+)
+async def test_review_keeps_ambiguous_and_held_work_blocked(coding, monkeypatch, change):
+    policy, config = coding
+    if change != "no-link":
+        prerequisite(coding, url=PR_URL + "0" if change == "wrong-link" else PR_URL)
+    ref = block(
+        coding,
+        DEPENDENCY + (" and check login" if change == "extra" else ""),
+        actor="user:owner" if change == "human" else ACTOR,
+    )
+
+    def pause():
+        tasks.note(
+            policy.paths, ref, message="wait", actor="user:owner", run_id=None, attention=True
+        )
+
+    if change == "attention":
+        pause()
+    if change == "full":
+        policy = queue_recovery.Queue(policy.paths, policy.project, 1, True)
+        tasks.create(policy.paths, config, "EN", "Other task", actor="user:owner")
+    options = {
+        "open": {"state": "OPEN"},
+        "label": {"labels": [{"name": "Hold"}]},
+        "target": {"baseRefName": "main"},
+    }
+    calls = github(monkeypatch, **options.get(change, {}))
+    real = recovery_probes._run
+
+    async def inspect(cmd, *args, **kwargs):
+        if change == "error":
+            raise OSError
+        if cmd[1] == "api":
+            if change == "race":
+                pause()
+            if change == "ancestry":
+                return json.dumps(dict(status="diverged", ancestor="a" * 40))
+        return await real(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(recovery_probes, "_run", inspect)
+    await policy.repair(config)
+    assert tasks.get(policy.paths, ref).stage == "blocked"
+    if change in {"attention", "no-link", "wrong-link", "human", "extra"}:
+        assert not calls
+
+
+@pytest.mark.parametrize("case", ["ok", "new-head", "pending", "changed", "not-merge"])
+async def test_timed_out_ci_only_wakes_own_merge(coding, monkeypatch, case):
+    policy, _ = coding
+    paths = policy.paths
+    edit_project(paths, stages=[dict(name="merge", command="./merge-pr.sh")], base="develop")
+    config = load_config(paths)
+    policy = queue_recovery.Queue(paths, config.projects["EN"], 6, True)
+    ref = tasks.create(paths, config, "EN", "Test", actor="user:owner").ref
+    assert tasks.take(paths, config, "EN", "merge", run_id="r1", actor=ACTOR)
+    workflows.start(paths, config, ref, "r1")
+    tasks.move(
+        paths,
+        config,
+        ref,
+        "block",
+        actor="enso",
+        run_id="r1",
+        message=(
+            "CI still running on aaaaaaaa after 45 minutes (lint). Resume the task to wait again."
+            if case != "not-merge"
+            else "Approval required"
+        ),
+    )
+    workflows.interrupt(paths, config, ref, "r1", "done")
+    tasks.release(paths, ref, actor="enso", run_id="r1", message="finished", reason="run_ended")
+    state = paths.project("default", "EN") / "state" / f"{ref}.json"
+    maintenance.write_json(state, dict(pr=PR_URL, head="a" * 40))
+    calls = github(monkeypatch, state="OPEN", headRefOid=("c" if case == "new-head" else "a") * 40)
+    real = recovery_probes._run
+
+    async def read(cmd, *args, **kwargs):
+        if "/check-runs" in " ".join(cmd):
+            if case == "pending":
+                return "\n".join(
+                    json.dumps(dict(total_count=2, states=[status]))
+                    for status in ["completed", "queued"]
+                )
+            if case == "changed":
+                maintenance.write_json(state, dict(pr=PR_URL, head="a" * 8 + "f" * 32))
+        return await real(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(recovery_probes, "_run", read)
+    await policy.repair(config)
+    assert tasks.get(paths, ref).stage == ("merge" if case == "ok" else "blocked")
+    if case == "not-merge":
+        assert not calls
+
+
+@pytest.mark.parametrize("case", ["idle", "running", "failed", "other", "held"])
+async def test_absent_handoff_requires_finished_worker(coding, monkeypatch, case):
+    policy, config = coding
+    paths = policy.paths
+    ref = tasks.create(paths, config, "EN", "Missing", actor="user:owner").ref
+    worker = Path.home() / ".local/bin/enso-worker"
+    worker.parent.mkdir(parents=True, exist_ok=True)
+    worker.touch()
+
+    async def fake(cmd, *args, **kwargs):
+        assert cmd == [str(worker), "ls"]
+        if case == "failed":
+            raise ValueError("unavailable")
+        return f"w-{ref.lower()}-qa-1 running" if case == "running" else ""
+
+    monkeypatch.setattr(recovery_probes, "_run", fake)
+    assert tasks.take(paths, config, "EN", "qa", run_id="r1", actor=ACTOR)
+    workflows.start(paths, config, ref, "r1")
+    reason = "run r1 ended (error): " + workflows.NO_HANDOFF
+    workflows.interrupt(paths, config, ref, "r1", reason + (" other" if case == "other" else ""))
+    if case == "held":
+        tasks.note(paths, ref, actor="user:owner", run_id=None, message="wait", attention=True)
+    await policy.repair(config)
+    assert tasks.get(paths, ref).stage == ("qa" if case == "idle" else "blocked")
+
+
+async def test_review_groups_and_drops_resolved_alerts(coding, monkeypatch):
+    policy, config = coding
+    first = block(coding, "Operator: [environment] missing preview", run="one")
+    second = block(coding, "Operator: [environment] no test login", run="two")
+    block(coding, "Operator: [environment] do not resume", run="three")
+    parent = tasks.create(policy.paths, config, "EN", "Later work", actor="user:owner")
+    tasks.create(policy.paths, config, "EN", "Waiting", actor="user:owner", after=parent.ref)
+    clock = [queue_recovery.time.time()]
+    monkeypatch.setattr(queue_recovery.time, "time", lambda: clock[0])
+    for n in range(3):
+        await policy.repair(config)
+        report = policy.status()
+        assert {g["kind"] for g in report["blocker_review"]["groups"]} == {
+            "environment",
+            "human",
+            "dependency",
+        }
+        assert len(report["alerts"]) == int(n == 2)
+        clock[0] += 900
+    notice = report["alerts"][0]
+    assert notice["refs"] == [first, second]
+    tasks.move(policy.paths, config, first, "resume", actor="user:owner", run_id=None)
+    assert policy.status()["alerts"] == [dict(notice, refs=[second])]
+    await policy.repair(config)
+    assert policy.status()["alerts"] == [dict(notice, refs=[second])]
+    tasks.move(policy.paths, config, second, "resume", actor="user:owner", run_id=None)
+    assert not policy.status()["alerts"]
+
+
+def test_standard_maintenance_delivers_one_grouped_notice_and_retries_failure(tmp_path):
+    from enso import fleet_workflow
+
+    for name, script in fleet_workflow.coding_scripts().items():
+        file = tmp_path / name
+        file.write_text(script)
+        file.chmod(0o700)
+    (tmp_path / "workflow.env").write_text("")
+    enso = tmp_path / "enso"
+    enso.write_text("""#!/usr/bin/env python3
+import sys,json
+from pathlib import Path
+if sys.argv[1:3]==["workflow","queue"]:
+    print(json.dumps(dict(native_retries=True,action={"outcome":"idle"},items=[],
+         alerts=[dict(incident=138,status="needs-adapter",cause="environment",
+                      refs=["EN-001","EN-002"])])))
+elif sys.argv[1:3]==["message","send"]:
+    if not Path("connected").exists():sys.exit(1)
+    with open("out","a") as f:f.write(sys.stdin.read())
+elif sys.argv[1:3]==["task","list"]:
+    print("[]")
+else:
+    sys.exit(1)
+""")
+    enso.chmod(0o700)
+    env = dict(
+        os.environ,
+        HOME=str(tmp_path),
+        ENSO_BIN=str(enso),
+        ENSO_PROJECT="EN",
+        ENSO_WORKSPACE="default",
+        WORKFLOW_SHARED_CI="off",
+        LORE_MAX_NEW="0",
+    )
+    for n in range(3):
+        if n == 1:
+            (tmp_path / "connected").touch()
+        result = subprocess.run(
+            ["bash", "lore-bridge.sh", "maintain"],
+            env=env,
+            cwd=tmp_path,
+            capture_output=True,
+            timeout=20,
+        )
+        assert result.returncode == 0, result.stderr
+    lines = (tmp_path / "out").read_text().splitlines()
+    assert len(lines) == 1 and "EN-001,EN-002" in lines[0]
+
+
+async def test_no_second_repair_with_concurrent_review(coding, monkeypatch):
+    policy, config = coding
+    prerequisite(coding)
+    ref = block(coding, DEPENDENCY)
+    github(monkeypatch)
+    first, second = await asyncio.gather(policy.repair(config), policy.repair(config))
+    assert sorted([first["outcome"], second["outcome"]]) == ["busy", "resumed"]
+    assert len([e for e in tasks.events(policy.paths, ref) if e.from_stage == "blocked"]) == 1

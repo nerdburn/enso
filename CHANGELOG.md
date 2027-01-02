@@ -7,6 +7,10 @@ All notable changes to Enso are documented here, following
 
 ### Added
 
+- Review blocked coding tasks independently of intake, verify merged dependencies
+  and timed-out CI, retry missing handoffs and group persistent operator notices.
+  Generated maintenance jobs now use the name required for queue recovery.
+
 - Create a standalone or fleet agent with `enso create`, preview private definitions
   and resume interrupted setup by name.
 

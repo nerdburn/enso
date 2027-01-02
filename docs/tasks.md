@@ -276,7 +276,7 @@ the same kind on that stage needs review. An intervening claim, attention flag,
 unsettled hook, project change or full queue prevents the move. Recovery grants
 no approval and skips no acceptance check. The optional
 [coding policy](coding-workflow.md#coding-queue-maintenance) adds legacy
-classification and sandbox checks.
+classification, sandbox checks and a [periodic blocker review](coding-workflow.md#blocker-review).
 
 ## Who is acting
 

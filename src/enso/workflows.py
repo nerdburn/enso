@@ -602,6 +602,9 @@ def _finish_blocked_handoff(con: sqlite3.Connection, tx: dict[str, Any]) -> str 
     return reason
 
 
+NO_HANDOFF = "The run ended without submitting a handoff with enso task advance/return."
+
+
 def _evaluation_input(paths: Paths, ref: str, run_id: str) -> dict[str, Any] | Evaluation:
     with db.transaction(paths) as con:
         tx = _read(con, ref, run_id)
@@ -611,7 +614,7 @@ def _evaluation_input(paths: Paths, ref: str, run_id: str) -> dict[str, Any] | E
     if tx is None or tx["status"] != "submitted":
         return Evaluation(
             "no_submission",
-            "The run ended without submitting a handoff with enso task advance/return.",
+            NO_HANDOFF,
         )
     return tx
 

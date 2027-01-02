@@ -79,6 +79,12 @@ if [ "$ENSO_TO_STAGE" = blocked ] && [ "${ENSO_BLOCK_KIND:-}" = failure ]; then
   exit 0
 fi
 
+# A verified prerequisite can clear without interrupting the operator.
+if [ "$ENSO_TO_STAGE" = blocked ] && [[ "$message" == Operator* || "$message" == "CI still running on "* ]] &&
+   python3 "$here/queue_health.py" managed "$ref" 2>/dev/null; then
+  exit 0
+fi
+
 # A fault the operator was already told about on another task (stages/qa.md): no second
 # notice. The reason stays on the task, and the job health notice lists every blocked task.
 [ "$ENSO_TO_STAGE" = blocked ] && [[ "$message" =~ ^Operator\ \(same\ as\ [A-Z0-9]+-[0-9]+\): ]] && exit 0

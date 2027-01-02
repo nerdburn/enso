@@ -563,6 +563,10 @@ ran before this version are not in the ledger.
 
 ## Tasks and projects
 
+`enso workflow queue APP --workspace team --coding --json` shows the current
+queue and the [last blocker review](coding-workflow.md#blocker-review).
+Omit `--repair` for a read-only inspection.
+
 `task add --route NAME` selects a declared path at intake; `--unique-ref KIND:VALUE` refuses
 a second unfinished task for the same external item. `task stop REF --message TEXT` ends
 the one run working on a task and leaves the task blocked. `task advance --output-file PATH`

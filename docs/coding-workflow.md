@@ -560,6 +560,61 @@ worker permissions. For a read-only queue check, use `./lore-bridge.sh queue-pre
 from the project with its workspace and home selected. A picker preview can
 invoke external ranking services. It does not claim or start work.
 
+## Blocker review
+
+Keep the project's `KEY-lore-maintenance` command job enabled (lowercase
+key). It runs `lore-bridge.sh maintain` every five minutes independently of
+ticket intake. The first coding repair tick and subsequent ticks at least
+15 minutes apart review all blocked Enso tasks in that project. A full queue
+still gets a review. A paused workflow or worker access hold pauses recovery.
+Each project needs its own job, including secondary mobile projects.
+A general chat heartbeat or a dispatch job alone does not run this review.
+
+Inspect without changing tasks, contacting GitHub or spending retry attempts.
+
+```sh
+enso workflow queue APP --workspace team --coding --limit 6 --json
+```
+
+`items` describes the current queue. `blocker_review` is the last scan before
+any moves on that tick, grouped by kind, cause and status. Each group maps
+block event IDs to task references. `alerts` lists still-relevant issues eligible
+for notification. The text view shows the last review for each matching event.
+The private snapshot lives at
+`runtime/queue-recovery/WORKSPACE/PROJECT/review.json` under the Enso home.
+It contains identifiers and classifications, never diagnostic text or credentials.
+
+The existing `--repair` operation can resume at most one task per call.
+It runs with the owning project's exported workflow environment. It checks
+the original task, stage, route, capacity, claims and pending lifecycle events
+again under the write lock. A later attention flag or changed project prevents
+a move. A saved positive review cannot authorize a future resume.
+
+| Blocker | What maintenance does |
+| --- | --- |
+| Native `--after` dependency | Report the wait. Normal dependency settlement handles completion. |
+| Single merged PR dependency | Match the ticket and PR to one completed task in the same project and workspace. Verify the repository, target, merge commit ancestry and PR holds with GitHub. Resume the interrupted stage only when verified. |
+| Merge timed out waiting for CI | Check the published PR and exact head, including paginated check runs and commit statuses. Once CI finishes, return to the normal merge gates for a fresh verdict. A failed check still follows the repair path. |
+| Missing handoff | For an engine-confirmed missing submission in PM, build, review or QA, check for a surviving worker before scheduling another run. Preserve existing work and request a handoff. |
+| Failed checks or exhausted returns | Inspect recorded workflow feedback. Allow one extra repair at the original stage when eligible and the previous worker is gone. |
+| Missing login, database, document, environment or evidence | Use the existing [prerequisite checks](tasks.md#queue-recovery). A missing verifier cannot establish access. |
+| Operator stop, decision, signoff or approval | Keep the hold and existing human routing. |
+
+For a single same-project dependency use a worker block message like
+`Operator: [merged-pr] APP-12 #24 into develop`. Only build, review and QA
+job handoffs qualify. A narrow set of older requests such as
+`Operator: Waiting for APP-12 (PR #24) to merge into develop.` is also recognized.
+Other prose and multiple conditions stay with a person. Prefer native
+`--after` when the Enso task reference is known.
+
+The standard scripts group unresolved reports within each project. Three
+consecutive reviews with missing verification, an unknown failure or a
+persistent GitHub wait trigger a grouped operator notice. Exhausted retry
+budgets qualify at the next review. Successful delivery leaves a marker under
+the project's `state/` directory. Failed delivery is retried. An absent,
+disabled or failing maintenance job keeps the ordinary operator question
+path available. Shared CI repair still requires `WORKFLOW_SHARED_CI=on`.
+
 ## Interrupted workers and external merges
 
 The coding maintenance pass uses the queue lock, project capacity and current

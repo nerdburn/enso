@@ -49,13 +49,25 @@ if [ "$cmd" = maintain ]; then
     "$here/main-merge-check" >&2 || echo "Release migration status refresh needs a retry" >&2
   fi
   recovery="$(python3 "$here/queue_health.py" repair)" || { echo "technical repair deferred" >&2; exit 1; }
+  # A paused project or concurrent owner must also suppress legacy repair paths.
+  [ "$recovery" != skip ] || exit 0
   export NATIVE_RETRY=""
   if [ "${recovery%%$'\n'*}" = native ]; then
     NATIVE_RETRY=on
-    while read -r task event kind; do
-      [ -n "$event" ] || continue
-      if mkdir "$here/state/$task.$event.escalated" 2>/dev/null; then
-        operator "$task needs investigation after three retries ($kind). See enso task show $task."
+    while read -r incident status cause refs; do
+      [[ "$incident" =~ ^[0-9]+$ ]] || continue
+      mark="$here/state/review-$incident-$status.sent"
+      case "$status" in
+        escalated) advice="Automatic retries exhausted. Inspect the last failed run." ;;
+        waiting) advice="Still waiting on GitHub after three reviews. Check the PR and CI." ;;
+        unverified) advice="Enso couldn't verify a fix after three reviews. Check the blocker." ;;
+        needs-adapter) advice="No automatic check is installed. Verify the prerequisite." ;;
+        *) continue ;;
+      esac
+      if mkdir "$mark" 2>/dev/null; then
+        printf '%s\n' "$refs ($cause). $advice See enso task show ${refs%%,*}." |
+          "$ENSO_BIN" message send - --workspace "$ENSO_WORKSPACE" >/dev/null ||
+          { rmdir "$mark"; echo "Recovery notice delivery deferred" >&2; }
       fi
     done <<<"$recovery"
   fi

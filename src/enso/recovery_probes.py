@@ -269,3 +269,20 @@ async def already_merged(paths: Paths, project: ProjectConfig, request: Request)
         )
     except OSError, ValueError, KeyError, TypeError, maintenance.UpdateError:
         return False
+
+
+async def occupied(paths: Paths, refs: set[str]) -> set[str]:
+    """Check the worker pool once per maintenance tick before assigning replacement work."""
+    worker = Path.home() / ".local/bin/enso-worker"
+    if not refs or not worker.exists():
+        return set()
+    try:
+        lines = await _run([str(worker), "ls"], paths.home, timeout=15)
+    except OSError, ValueError:
+        return refs
+    running = [
+        line.split()[0].lower()
+        for line in lines.splitlines()
+        if line.strip() and line.split()[-1].lower() == "running"
+    ]
+    return {ref for ref in refs if any(name.startswith(f"w-{ref.lower()}-") for name in running)}

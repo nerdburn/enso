@@ -195,6 +195,8 @@ does not install third-party tools, configure a sandbox account, seed databases
 or change the app's CI. Follow [coding readiness](coding-workflow.md) and
 [job activation](jobs.md). Use `enso workflow enable KEY --workspace NAME`
 and set `enabled: true` on the reviewed job definitions. Enable the five-minute
-`KEY-lore-maintain` job (lowercase key) for recovery independently of the
-Lore dispatch job. Activate dispatch last. Fleet coding projects receive a
+`KEY-lore-maintenance` job (lowercase key) for recovery independently of the
+Lore dispatch job. It runs [blocker review](coding-workflow.md#blocker-review)
+even when pickup is off. The job name ends in `maintenance` and the script
+argument is `maintain`. Activate dispatch last. Fleet coding projects receive a
 separate content-pinned copy of the bundled scripts. No setup preset is run.
