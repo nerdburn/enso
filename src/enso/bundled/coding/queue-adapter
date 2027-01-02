@@ -29,7 +29,13 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["counts"]:
         print(*counts(json.load(sys.stdin)))
     elif sys.argv[1:] == ["repair"]:
-        print(json.dumps(report(True)["action"]), file=sys.stderr)
+        result = report(True)
+        print(json.dumps(result["action"]), file=sys.stderr)
+        if result.get("native_retries"):
+            print("native")
+            for item in result["items"]:
+                if item["kind"] in {"worker-interrupted", "integration-pending"} and item["status"] == "escalated":
+                    print(item["ref"], item["event"], item["kind"])
     elif sys.argv[1:] == ["status"]:
         for item in report()["items"]:
             print(*(item[k] for k in ("ref", "event", "kind", "status", "attempts")))

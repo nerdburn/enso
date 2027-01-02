@@ -560,6 +560,38 @@ worker permissions. For a read-only queue check, use `./lore-bridge.sh queue-pre
 from the project with its workspace and home selected. A picker preview can
 invoke external ranking services. It does not claim or start work.
 
+## Interrupted workers and external merges
+
+The coding maintenance pass uses the queue lock, project capacity and current
+claim, attention and lifecycle state before returning interrupted sandbox
+work to build, review or QA. An interrupted worker can be adopted by its
+launcher. An integration waiting for evidence rechecks GitHub on the next
+merge run. The retry limit is three per stage and reason in six hours.
+After the first and second retries, wait at least five and fifteen minutes
+respectively. Check `enso workflow queue KEY --coding --workspace NAME --json`
+for the reason, attempts and current state. An explicit stop remains a stop.
+
+For a blocked merge with exhausted returns or a prior changed-head alert,
+maintenance checks the recorded PR and target before resuming verification.
+The new script must be present. A merged PR never goes back through publish.
+On a changed head, an existing explicit merge receipt still works. Otherwise
+the short route requires a matching source and target, passing head CI,
+reproducible two-parent integration on the current base, no subsequent changes
+to the integrated paths and applicable extension gates. Enso can verify clean
+base updates itself. Full signoff, iOS evidence, multiple linked PRs, explicit
+holds, disabled refresh and uncertain history require separate verification.
+
+For additional edits or conflict resolutions, install trusted executables at
+`$ENSO_HOME/recovery/WORKSPACE/KEY/merge-review` and `merge-qa`. Enso invokes
+them in order with a five-minute timeout each. They should independently
+check the integrated revision in isolation and reuse work by request identity.
+Their stdin JSON contains `stage`, `task`, `workspace`, `project`, `pr`, `base`,
+`reviewed`, `landed` and `merged`. Return the exact object under `request`
+with `passed: true` after verification or `pending: true` while work continues.
+Use owner-controlled executables outside the checkout. They receive HOME,
+PATH and ENSO_HOME when present. Absence, refusal or stale evidence holds
+closure. Neither script grants permission to merge or changes the code.
+
 ## Multiple clients on one agent
 
 Use a [workspace](workspaces.md) per client, with one or more unique project

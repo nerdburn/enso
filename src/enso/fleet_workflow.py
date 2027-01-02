@@ -189,6 +189,7 @@ CODING_SCRIPTS = (
     "pick.py",
     "preview_db.py",
     "publish-pr.sh",
+    "reconcile_merge.py",
     "refresh-branch.sh",
     "rules-review.sh",
     "signoff-route.sh",

@@ -462,3 +462,77 @@ def test_limit_is_scoped_to_owning_jobs_and_active_intake(queue, monkeypatch):
     tasks.create(policy.paths, config, "EN", "Dependent", actor=actor, after=owner.ref)
     tasks.create(policy.paths, config, "EN", "Other job", actor="job:default:other")
     assert policy.status()["active"] == 2
+
+
+@pytest.mark.parametrize("case", ["worker", "attention", "hold", "unrelated", "merge"])
+async def test_native_bounded_stage_retry(queue, case, monkeypatch):
+    policy, config = queue
+    paths = policy.paths
+    if case == "merge":
+        edit_project(paths, stages=[{"name": "merge", "command": "./merge-pr.sh"}])
+        config = load_config(paths)
+    policy = queue_recovery.Queue(paths, config.projects["EN"], 6, True)
+    ref = tasks.create(paths, config, "EN", "Test", actor="user:operator").ref
+    stage = "merge" if case == "merge" else "qa"
+    for run in ("first", "second"):
+        assert tasks.take(paths, config, "EN", stage, run_id=run, actor=ACTOR)
+        workflows.start(paths, config, ref, run)
+        if case == "merge":
+            tasks.move(
+                paths,
+                config,
+                ref,
+                "block",
+                actor="enso",
+                run_id=run,
+                message="Integration pending: CI",
+            )
+        msg = f"run {run} ended (error): enso-worker: host lost"
+        workflows.interrupt(paths, config, ref, run, "unknown" if case == "unrelated" else msg)
+        if case == "merge":
+            tasks.release(
+                paths, ref, actor="enso", run_id=run, message="finished", reason="run_ended"
+            )
+        if case == "attention":
+            tasks.note(paths, ref, message="wait", actor="user:owner", run_id=None, attention=True)
+        if case == "hold":
+            monkeypatch.setenv("WORKER_ACCESS", "hold")
+        action = await policy.repair(config)
+        if case in ("worker", "merge") and run == "first":
+            assert action["outcome"] == "resumed", policy.status()
+            assert tasks.get(paths, ref).stage == stage
+        else:
+            assert tasks.get(paths, ref).stage == "blocked"
+            if run == "second":
+                assert policy.status()["items"][0]["status"] == "backoff"
+            break
+
+
+async def test_existing_merge_limit_only_wakes_after_github_confirms(queue, monkeypatch):
+    policy, _ = queue
+    paths = policy.paths
+    edit_project(paths, stages=[{"name": "merge", "command": "./merge-pr.sh"}], base="develop")
+    config = load_config(paths)
+    policy = queue_recovery.Queue(paths, config.projects["EN"], 6, True)
+    ref = tasks.create(paths, config, "EN", "Merged outside", actor="user:owner").ref
+    assert tasks.take(paths, config, "EN", "merge", run_id="run", actor=ACTOR)
+    workflows.start(paths, config, ref, "run")
+    workflows.interrupt(
+        paths, config, ref, "run", "Stage return limit exhausted; needs a human decision."
+    )
+    folder = paths.project("default", "EN")
+    (folder / "reconcile_merge.py").touch()
+    maintenance.write_json(
+        folder / "state" / f"{ref}.json", {"pr": "https://github.com/example/repo/pull/5"}
+    )
+    monkeypatch.setenv("WORKFLOW_REPO", "example/repo")
+
+    async def probe(*args, **kwargs):
+        return json.dumps(dict(state=state, baseRefName="develop", mergeCommit={"oid": "a" * 40}))
+
+    monkeypatch.setattr(recovery_probes, "_run", probe)
+    state = "OPEN"
+    assert (await policy.repair(config))["outcome"] == "idle"
+    state = "MERGED"
+    assert (await policy.repair(config))["outcome"] == "resumed"
+    assert tasks.get(paths, ref).stage == "merge"

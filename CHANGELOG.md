@@ -7,6 +7,8 @@ All notable changes to Enso are documented here, following
 
 ### Added
 
+- Recover interrupted coding workers and verify external merges against Git and CI.
+
 - Build the standard coding workflow from Enso with `enso fleet prepare-coding`.
   Short-route merges can incorporate a clean base update and rerun CI.
   Native evidence and human signoff remain bound to the reviewed commit.

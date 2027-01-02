@@ -22,7 +22,7 @@ case "$1 $2" in
       headRefName,isCrossRepository) echo "${source:-agent/app-7}";;
       state) if test -e "$home/merged"; then echo MERGED; else echo OPEN; fi;;
       mergeable) echo MERGEABLE;;
-      mergeCommit) echo "$head";;
+      mergeCommit) echo "${integration:-$head}";;
       *) exit 9;;
     esac;;
   'pr ready') ;;
@@ -55,10 +55,12 @@ esac
 ENSO = r"""
 case "$1 $2" in
   'task show')
-    printf '{"contract":{"route":"%s","outputs":[{"stage":"pm","valid":true,"revision":1,' \
+    printf '{"refs":[],'
+    printf '"contract":{"route":"%s","outputs":[{"stage":"pm","valid":true,"revision":1,' \
       "${route:-short}"
     printf '"data":"%s"}]}}\n' "${brief:-Ready}";;
-  'task note'|'task ref') ;;
+  'task note') ;;
+  'task ref') echo "$5" >> "$home/refs";;
   *) exit 12;;
 esac
 """
@@ -71,7 +73,7 @@ def project(tmp_path, monkeypatch):
     scripts = fleet_workflow.package(package)["scripts"]
     folder = tmp_path / "project"
     (folder / "state").mkdir(parents=True)
-    for name in ("common.sh", "stage_output.py", "merge-pr.sh"):
+    for name in ("common.sh", "stage_output.py", "merge-pr.sh", "reconcile_merge.py"):
         (folder / name).write_text(scripts[name])
     (folder / "workflow.env").write_text("")
     for name, body in (("gh", GH), ("enso", ENSO)):
@@ -215,3 +217,86 @@ def test_isolated_database_failure_stops_before_push(project, tmp_path):
     assert state["head"] == head == project[0]("rev-parse", "HEAD")
     assert not (tmp_path / "merged").exists()
     assert not (tmp_path / "checks").exists()
+
+
+def external(project, *, edits=False, reverted=False, **options):
+    git, commit, env, folder = project
+    commit("shared", "upstream")
+    git("checkout", "-q", "task")
+    reviewed = commit("task", "reviewed")
+    git("merge", "-q", "--no-edit", "develop")
+    if edits:
+        commit("task", "unreviewed")
+    git("push", "-q", "origin", "HEAD:refs/heads/" + BRANCH)
+    git("checkout", "-q", "develop")
+    git("merge", "-q", "--no-ff", "--no-edit", "task")
+    merged = git("rev-parse", "HEAD")
+    if reverted:
+        git("revert", "-m", "1", "--no-edit", merged)
+    git("push", "-q", "origin", "develop")
+    git("checkout", "-q", "--detach", reviewed)
+    (folder.parent / "merged").write_text("already merged")
+    (folder / "state/APP-7.json").write_text(json.dumps(dict(head=reviewed, pr=PR, branch=BRANCH)))
+    result = subprocess.check_output(
+        ["bash", folder / "merge-pr.sh"],
+        cwd=folder,
+        env={**env, "ENSO_PROJECT": "APP", "integration": merged, **options},
+        text=True,
+        timeout=25,
+    )
+    assert (folder.parent / "merged").read_text() == "already merged"
+    assert git("rev-parse", "HEAD") == reviewed
+    assert not git("status", "--porcelain")
+    return json.loads(result), merged
+
+
+def test_reconcile_external_clean_merge(project, tmp_path):
+    result, merged = external(project)
+    assert result["outcome"] == "advance", result
+    assert (tmp_path / "refs").read_text().splitlines() == [merged]
+    assert (tmp_path / "checks").read_text().splitlines() == [project[0]("rev-parse", "task")]
+
+
+@pytest.mark.parametrize(
+    "opts",
+    [
+        {"route": "full"},
+        {"reverted": True},
+        {"brief": "Do not merge"},
+        {"edits": True},
+        {"fail": "yes"},
+        {"source": "different"},
+        {"WORKFLOW_QA_PLATFORM": "ios"},
+    ],
+)
+def test_reconcile_refuses_unverified(project, tmp_path, opts):
+    result, _ = external(project, **opts)
+    assert result["outcome"] == "block", result
+    assert not (tmp_path / "refs").exists()
+
+
+@pytest.mark.parametrize("answer", ["pass", "stale", "pending"])
+def test_integrated_revision_receipts(project, tmp_path, answer):
+    folder = tmp_path / ".enso/recovery/test/APP"
+    folder.mkdir(parents=True)
+    for name in ("merge-review", "merge-qa"):
+        program = folder / name
+        program.write_text(
+            f"""#!/usr/bin/env python3
+import json,sys
+from pathlib import Path
+req=json.load(sys.stdin)
+Path(req["stage"]+".json").write_text(json.dumps(req))
+choice = {answer!r} if req["stage"]=="merge-qa" else "pass"
+if choice=="stale":req["merged"]="stale"
+print(json.dumps(dict(request=req,passed=True,pending=choice=="pending")))
+"""
+        )
+        program.chmod(0o700)
+    result, merged = external(project, edits=True)
+    assert result["outcome"] == ("advance" if answer == "pass" else "block"), result
+    for stage in ("merge-review", "merge-qa"):
+        assert json.loads((folder / (stage + ".json")).read_text())["merged"] == merged
+    assert (tmp_path / "refs").exists() == (answer == "pass")
+    if answer == "pending":
+        assert result["message"].startswith("Integration pending: ")

@@ -239,3 +239,33 @@ async def verify(
     ):
         return None
     return None
+
+
+async def already_merged(paths: Paths, project: ProjectConfig, request: Request) -> bool:
+    """Only wake the trusted reconciliation stage. It must still prove delivery."""
+    folder = paths.project(project.workspace, project.key)
+    repo = os.environ.get("WORKFLOW_REPO", "")
+    if (
+        not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo)
+        or not project.base
+        or not (folder / "reconcile_merge.py").is_file()
+    ):
+        return False
+    try:
+        state = maintenance.read_json(folder / "state" / f"{request.task.ref}.json")
+        pr = state.get("pr", "")
+        if not re.fullmatch(r"https://github.com/" + re.escape(repo) + r"/pull/[1-9][0-9]*", pr):
+            return False
+        output = await _run(
+            ["gh", "pr", "view", pr, "-R", repo, "--json", "state,baseRefName,mergeCommit"],
+            paths.home,
+            timeout=15,
+        )
+        row = json.loads(output)
+        return (
+            row["state"] == "MERGED"
+            and row["baseRefName"] == project.base
+            and bool(re.fullmatch("[0-9a-f]{40}", row["mergeCommit"]["oid"]))
+        )
+    except OSError, ValueError, KeyError, TypeError, maintenance.UpdateError:
+        return False

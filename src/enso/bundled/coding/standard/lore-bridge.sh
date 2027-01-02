@@ -48,7 +48,17 @@ if [ "$cmd" = maintain ]; then
   if [ "${WORKFLOW_RELEASE_STATUS:-off}" = on ]; then
     "$here/main-merge-check" >&2 || echo "Release migration status refresh needs a retry" >&2
   fi
-  python3 "$here/queue_health.py" repair >&2 || echo "technical repair deferred" >&2
+  recovery="$(python3 "$here/queue_health.py" repair)" || { echo "technical repair deferred" >&2; exit 1; }
+  export NATIVE_RETRY=""
+  if [ "${recovery%%$'\n'*}" = native ]; then
+    NATIVE_RETRY=on
+    while read -r task event kind; do
+      [ -n "$event" ] || continue
+      if mkdir "$here/state/$task.$event.escalated" 2>/dev/null; then
+        operator "$task needs investigation after three retries ($kind). See enso task show $task."
+      fi
+    done <<<"$recovery"
+  fi
   if [ "${WORKFLOW_PREVIEW_DB:-off}" = isolated ]; then
     python3 -I "$here/preview_db.py" sweep >&2 || echo "preview cleanup deferred" >&2
     (cd "$WORKFLOW_REPO_DIR" && python3 -I "$here/preview_db.py" sync-base "$WORKFLOW_BASE" "$(git rev-parse HEAD)") >&2 \
@@ -77,7 +87,12 @@ def recent(reason):  # automatic resumes for this same reason in the last 6 hour
     return sum(1 for e in d.get("events") or [] if f"Resumed automatically: {reason}" in str(e.get("message"))
                and dt.datetime.fromisoformat(e["created_at"]) > since)
 why = ""
-if msg.endswith("(enso stopped)"):
+if os.environ.get("NATIVE_RETRY") and h.get("from_stage") in ("build", "review", "qa", "merge") and (
+        msg.startswith("Integration pending: ") or "ended (error): enso-worker:" in msg or msg.endswith("(enso stopped)")):
+    sys.exit(0)
+if msg.startswith("Integration pending: "):
+    why = "integration verification is pending"
+elif msg.endswith("(enso stopped)"):
     why = "a restart of enso interrupted its run"
 elif "ended (error): enso-worker:" in msg:
     if os.environ.get("WORKER_ACCESS") == "hold" and "vercel sandbox list failed" in msg:

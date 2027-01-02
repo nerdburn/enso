@@ -56,6 +56,8 @@ send() {
 # A block made outside a stage run (no ENSO_RUN_ID) is a person's, or the agent acting on
 # a person's word in chat (pause, defer, handoff): that thread already has the answer.
 [ "$ENSO_TO_STAGE" = blocked ] && [ -z "${ENSO_RUN_ID:-}" ] && exit 0
+# The maintenance pass owns bounded integration retries and one exhaustion notice.
+[ "$ENSO_TO_STAGE" = blocked ] && [ "${ENSO_FROM_STAGE:-}" = merge ] && [[ "$message" == "Integration pending: "* ]] && exit 0
 # A run cancelled by a restart of enso: dispatch resumes the task on its own.
 [ "$ENSO_TO_STAGE" = blocked ] && [[ "$message" == *"(enso stopped)" ]] && exit 0
 # Edited tests waiting for approval: dispatch's reviewer (rules-review.sh) approves sound

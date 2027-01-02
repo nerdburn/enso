@@ -9,6 +9,7 @@ import sqlite3
 import time
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -60,6 +61,56 @@ def _legacy(text: str, stage: str | None) -> str:
     return "human"
 
 
+_RETRY_KINDS = {"worker-interrupted", "integration-pending", "external-merge"}
+
+
+def _retry_kind(project: ProjectConfig, event: tasks.TaskEvent) -> str | None:
+    """Only engine failures and trusted merge commands can request replay."""
+    if event.actor != tasks.ENSO_ACTOR or not event.run_id:
+        return None
+    stage = project.stage(event.from_stage or "")
+    if not stage or stage.human or stage.integrate:
+        return None
+    if stage.command:
+        if stage.name == "merge" and stage.command == "./merge-pr.sh":
+            if event.message.startswith("Integration pending: "):
+                return "integration-pending"
+            if event.message == "Stage return limit exhausted; needs a human decision." or (
+                event.message.startswith("https://github.com/")
+                and "merged with a changed head. Verify the integration" in event.message
+            ):
+                return "external-merge"
+    elif (
+        stage.name in {"build", "qa", "review"}
+        and event.payload.get("block") == "failure"
+        and (
+            event.message.startswith(f"run {event.run_id} ended (error): enso-worker:")
+            or event.message.endswith("(enso stopped)")
+            or event.message.startswith(f"run {event.run_id} ended (interrupted (enso exited")
+        )
+    ):
+        return "worker-interrupted"
+    return None
+
+
+def _retry_check(con: sqlite3.Connection, request: Request) -> Check:
+    # Count durable, engine-owned resumes, scoped to this stage and incident type.
+    n = con.execute(
+        "SELECT COUNT(*) FROM _enso_task_events WHERE task_id=? AND kind='moved' "
+        "AND actor=? AND from_stage='blocked' AND to_stage=? AND message LIKE ? "
+        "AND julianday(created_at) >= julianday('now','-6 hours')",
+        (
+            request.task.id,
+            tasks.ENSO_ACTOR,
+            request.event.from_stage,
+            _RECOVERED + request.kind + " %",
+        ),
+    ).fetchone()[0]
+    age = time.time() - datetime.fromisoformat(request.event.created_at).timestamp()
+    state = "escalated" if n >= 3 else "backoff" if age < (0, 300, 900)[n] else "retry"
+    return Check(request, state, n)
+
+
 def classify(
     project: ProjectConfig, task: tasks.Task, event: tasks.TaskEvent | None, *, coding: bool
 ) -> str:
@@ -68,6 +119,8 @@ def classify(
         return "dependency"
     if not event or event.to_stage != "blocked" or event.from_stage != task.previous_stage:
         return "human"
+    if coding and (kind := _retry_kind(project, event)):
+        return kind
     block = event.payload.get("block")
     if block in ("failure", "approval", "stopped"):
         return str(block)
@@ -109,7 +162,7 @@ def _available(con: sqlite3.Connection, request: Request) -> bool:
     task = request.task
     # interrupt() itself flags engine failures. Preserve an operator's later flag.
     if task.attention and (
-        request.kind != "failure"
+        request.kind not in {"failure", "worker-interrupted", "external-merge"}
         or con.execute(
             "SELECT 1 FROM _enso_task_events WHERE task_id=? AND id>? AND kind='noted' "
             "AND json_extract(payload, '$.attention')=1 LIMIT 1",
@@ -213,10 +266,12 @@ class Queue:
 
     def _check(self, con: sqlite3.Connection, request: Request) -> Check:
         task, event, kind = request.task, request.event, request.kind
-        if kind not in _KINDS:
+        if kind not in _KINDS | _RETRY_KINDS:
             return Check(request, "blocked")
         if not self.project.active or not _available(con, request):
             return Check(request, "held")
+        if kind in _RETRY_KINDS:
+            return _retry_check(con, request)
         state = maintenance.read_json(self.root / f"{event.id}.json")
         attempts = state.get("attempts", 0)
         if type(attempts) is not int or attempts < 0:
@@ -257,7 +312,7 @@ class Queue:
             con.execute("BEGIN")
             active, waiting = _counts(con, self.project)
             for kind, check in self._blocked(con):
-                if kind not in _KINDS and kind != "failure":
+                if kind not in _KINDS | _RETRY_KINDS and kind != "failure":
                     waiting += 1
                 if check:
                     checks.append(check)
@@ -281,6 +336,7 @@ class Queue:
             active=active,
             waiting=waiting,
             reserved=reserved,
+            native_retries=self.coding,
             available=max(0, self.limit - active - reserved),
             items=[x.result() for x in checks],
         )
@@ -425,6 +481,17 @@ class Queue:
                     return task.ref
         return None
 
+    async def _retry_candidate(self, checks: list[Check]) -> Request | None:
+        for check in checks:
+            if check.status == "retry" and check.request.kind != "external-merge":
+                return check.request
+        for check in checks:
+            if check.status == "retry" and await recovery_probes.already_merged(
+                self.paths, self.project, check.request
+            ):
+                return check.request
+        return None
+
     async def repair(self, config: Config) -> dict[str, str]:
         """Operator-only. A worker cannot use its own report as permission to resume."""
         self._authorize()
@@ -448,6 +515,12 @@ class Queue:
                         "ref": check.request.task.ref,
                         "outcome": await self._probe(config, check),
                     }
+            retry = await self._retry_candidate(checks)
+            if retry:
+                reason = f"{_RECOVERED}{retry.kind} (event {retry.event.id}). Verify prior work."
+                with worktrees.execution_context(self.paths, retry.task.ref):
+                    ok = self._resume(config, retry, reason)
+                return {"ref": retry.task.ref, "outcome": "resumed" if ok else "changed"}
             if self.coding and active < max(1, self.limit - 1):
                 ref = self._technical(config, checks)
                 if ref:

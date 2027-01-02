@@ -52,20 +52,42 @@ sys.exit(1)
 }
 
 confirm_merge() {
-  local merged landed_head
+  local merged landed_head proof branch rc=0
   check_base
   merged="$(view mergeCommit .mergeCommit.oid)"
   [[ "$merged" =~ ^[0-9a-f]{40}$ ]] || result block "GitHub has not reported the merge commit for $pr."
   landed_head="$(view headRefOid .headRefOid)"
   if [ "$landed_head" != "$approved" ]; then
-    # A person integrated a newer head outside Enso. Require their receipt for this
-    # exact merge before marking the task done on the strength of the earlier review.
-    if ! "$ENSO_BIN" task show "$ENSO_TASK" --workspace "$ENSO_WORKSPACE" --json | python3 -c '
+    # Preserve a deliberate operator receipt. Otherwise prove the integration.
+    if ! "$ENSO_BIN" task show "$ENSO_TASK" --workspace "$ENSO_WORKSPACE" --json | python3 -I -c '
 import json, sys
 refs = json.load(sys.stdin)["refs"]
 sys.exit(0 if {"kind": "commit", "value": sys.argv[1]} in refs else 1)
 ' "$merged"; then
-      result block "$pr merged with a changed head. Verify the integration and record merge commit $merged on the task."
+      branch="$(state "$ENSO_TASK" branch)"
+      [ -n "$branch" ] && [ "$branch" != "$WORKFLOW_BASE" ] &&
+        [ "$(view headRefName,isCrossRepository 'select(.isCrossRepository == false) | .headRefName')" = "$branch" ] \
+        || result block "Cannot establish the original source branch of $pr."
+      brief="$(stage_output "$ENSO_TASK" pm)" || result block "Missing instructions for $pr."
+      [ -n "$brief" ] && ! grep -Eqi 'do[[:space:]]+not[[:space:]]+merge|on hold' <<<"$brief" \
+        || result block "Check the original merge instructions for $pr."
+      proof="$(python3 -I "$here/reconcile_merge.py" "$approved" "$landed_head" "$merged" "$pr")" || rc=$?
+      if [ "$rc" = 2 ]; then
+        result block "Integration pending: $proof for $pr at $merged."
+      fi
+      [ "$rc" = 0 ] || result block "$pr landed at $merged. $proof"
+      check_base
+      [ "$(view mergeCommit .mergeCommit.oid)" = "$merged" ] &&
+        [ "$(view headRefOid .headRefOid)" = "$landed_head" ] &&
+        [ "$(state "$ENSO_TASK" head)" = "$approved" ] &&
+        [ "$(state "$ENSO_TASK" pr)" = "$pr" ] \
+        || result block "Integration changed during verification of $pr."
+      original="$approved"
+      approved="$landed_head"
+      if ! refusal="$(extension_event before-merge)"; then
+        result block "Extension held integration of $pr. $refusal"
+      fi
+      approved="$original"
     fi
   fi
   "$ENSO_BIN" task ref "$ENSO_TASK" commit "$merged" --workspace "$ENSO_WORKSPACE" >/dev/null
@@ -78,7 +100,8 @@ sys.exit(0 if {"kind": "commit", "value": sys.argv[1]} in refs else 1)
   fi
   result advance "Verified $pr merged into $WORKFLOW_BASE as ${merged:0:8}." "Merged $pr
 Merge commit: $merged
-Merged head: $landed_head"
+Merged head: $landed_head
+${proof:-}"
 }
 check_base
 pr_state="$(view state .state)"
