@@ -8,6 +8,7 @@ import re
 import stat
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 
@@ -87,7 +88,7 @@ def clean_updates(reviewed: str, head: str, base: str) -> bool:
     return False
 
 
-def integrated(reviewed: str, head: str, merged: str, base: str) -> bool:
+def integrated(reviewed: str, head: str, merged: str, base: str) -> tuple[bool, str]:
     tip = run("gh", "api", api("git/ref/heads/" + base), "--jq", ".object.sha")
     if not re.fullmatch("[0-9a-f]{40}", tip):
         raise PendingError("cannot read the current target")
@@ -104,7 +105,11 @@ def integrated(reviewed: str, head: str, merged: str, base: str) -> bool:
     # A later change to an integrated file may be a revert. Never infer delivery then.
     touched = git("diff", "--no-renames", "--name-only", "-z", parents[0], merged)
     later = git("log", "--first-parent", "--format=%H", merged + ".." + tip)
-    if not touched or len(later.splitlines()) > 500:
+    if (
+        not touched
+        or len(later.splitlines()) > 500
+        or git("rev-parse", f"{tip}~{len(later.splitlines())}") != merged
+    ):
         raise HoldError("Cannot establish the delivered change against the current target.")
     if later:
         changes = git(
@@ -119,7 +124,7 @@ def integrated(reviewed: str, head: str, merged: str, base: str) -> bool:
         )
         if set(touched.split("\0")).intersection(changes.split("\0")) - {""}:
             raise HoldError("An integrated file changed again. Check for a revert or later edits.")
-    return clean_updates(reviewed, head, parents[0])
+    return clean_updates(reviewed, head, parents[0]), tip
 
 
 def verify_delta(payload: dict) -> None:
@@ -159,11 +164,35 @@ def verify_delta(payload: dict) -> None:
             raise HoldError(f"{stage} rejected the integrated revision.")
 
 
+def check_holds(pr: str) -> None:
+    issue = json.loads(
+        run("gh", "api", api("issues/" + pr.rsplit("/", 1)[-1]), "--jq", "[.labels[].name]")
+    )
+    held = {"hold", "no-agent", "do-not-merge", "needs-human", "paused"}
+    if not isinstance(issue, list) or any(
+        label.lower().replace(" ", "-") in held for label in issue
+    ):
+        raise HoldError("A pull request hold requires a decision.")
+
+
+def observe(task: str, pr: str, approved: str, head: str, merged: str) -> None:
+    """Keep the GitHub observation separate from an accepted task reference."""
+    if not re.fullmatch("[A-Z][A-Z0-9]+-[0-9]+", task):
+        raise HoldError("Invalid task identifier.")
+    root = Path(__file__).resolve().parent / "state"
+    if root.is_symlink() or not root.is_dir():
+        raise HoldError("Missing publication state.")
+    with tempfile.NamedTemporaryFile("w", dir=root, delete=False) as out:
+        json.dump(dict(pr=pr, reviewed=approved, landed=head, merged=merged), out)
+    os.replace(out.name, root / (task + ".observed.json"))
+
+
 def verify(approved: str, head: str, merged: str, pr: str) -> str:
     env = os.environ
     if not all(re.fullmatch("[0-9a-f]{40}", oid) for oid in (approved, head, merged)):
         raise HoldError("Invalid integration identifiers.")
     task = env["ENSO_TASK"]
+    observe(task, pr, approved, head, merged)
     data = json.loads(
         run(env["ENSO_BIN"], "task", "show", task, "--workspace", env["ENSO_WORKSPACE"], "--json")
     )
@@ -180,7 +209,8 @@ def verify(approved: str, head: str, merged: str, pr: str) -> str:
     if any(r["kind"] == "url" and "/pull/" in r["value"] and r["value"] != pr for r in refs):
         raise HoldError("Multiple pull requests are linked. Verify the remaining deliveries.")
     base = env["WORKFLOW_BASE"]
-    mechanical = integrated(approved, head, merged, base)
+    check_holds(pr)
+    mechanical, tip = integrated(approved, head, merged, base)
     ci(head)
     if not mechanical:
         verify_delta(
@@ -195,6 +225,9 @@ def verify(approved: str, head: str, merged: str, pr: str) -> str:
                 merged=merged,
             )
         )
+    check_holds(pr)
+    if run("gh", "api", api("git/ref/heads/" + base), "--jq", ".object.sha") != tip:
+        raise PendingError("target changed during verification")
     return "verified base updates" if mechanical else "verified integration review and QA"
 
 

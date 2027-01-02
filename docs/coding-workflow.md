@@ -574,12 +574,20 @@ for the reason, attempts and current state. An explicit stop remains a stop.
 For a blocked merge with exhausted returns or a prior changed-head alert,
 maintenance checks the recorded PR and target before resuming verification.
 The new script must be present. A merged PR never goes back through publish.
-On a changed head, an existing explicit merge receipt still works. Otherwise
+On a changed head Enso accepts an explicit local operator commit receipt.
+A worker attaching the commit as evidence cannot grant approval. Otherwise
 the short route requires a matching source and target, passing head CI,
 reproducible two-parent integration on the current base, no subsequent changes
 to the integrated paths and applicable extension gates. Enso can verify clean
 base updates itself. Full signoff, iOS evidence, multiple linked PRs, explicit
 holds, disabled refresh and uncertain history require separate verification.
+
+For a pilot, set `WORKFLOW_MERGE_RECOVERY=report` in the project's exported
+environment. A matching automatic verification then stops before recording a
+commit or closing the task. The default `on` allows a verified result to advance.
+Both modes can call the verifiers. Enso records GitHub's observation in
+`state/REF.observed.json` separately from approval, checks PR hold labels
+and rechecks the base tip after CI. A moving target defers confirmation.
 
 For additional edits or conflict resolutions, install trusted executables at
 `$ENSO_HOME/recovery/WORKSPACE/KEY/merge-review` and `merge-qa`. Enso invokes

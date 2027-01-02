@@ -61,8 +61,12 @@ confirm_merge() {
     # Preserve a deliberate operator receipt. Otherwise prove the integration.
     if ! "$ENSO_BIN" task show "$ENSO_TASK" --workspace "$ENSO_WORKSPACE" --json | python3 -I -c '
 import json, sys
-refs = json.load(sys.stdin)["refs"]
-sys.exit(0 if {"kind": "commit", "value": sys.argv[1]} in refs else 1)
+data = json.load(sys.stdin)
+wanted = {"kind":"commit", "value":sys.argv[1]}
+operator = any(e["kind"]=="ref" and e.get("payload")==wanted and
+               e["actor"].startswith("user:") and not e.get("run_id")
+               for e in data.get("events", []))
+sys.exit(0 if operator and wanted in data["refs"] else 1)
 ' "$merged"; then
       branch="$(state "$ENSO_TASK" branch)"
       [ -n "$branch" ] && [ "$branch" != "$WORKFLOW_BASE" ] &&
@@ -76,6 +80,11 @@ sys.exit(0 if {"kind": "commit", "value": sys.argv[1]} in refs else 1)
         result block "Integration pending: $proof for $pr at $merged."
       fi
       [ "$rc" = 0 ] || result block "$pr landed at $merged. $proof"
+      case "${WORKFLOW_MERGE_RECOVERY:-on}" in
+        on) ;;
+        report) result block "Report only: $proof for $pr at $merged. No closure recorded." ;;
+        *) result block "Unknown WORKFLOW_MERGE_RECOVERY mode." ;;
+      esac
       check_base
       [ "$(view mergeCommit .mergeCommit.oid)" = "$merged" ] &&
         [ "$(view headRefOid .headRefOid)" = "$landed_head" ] &&

@@ -45,6 +45,7 @@ case "$1 $2" in
           git --git-dir="$remote" update-ref refs/heads/develop "$moving"
           touch "$home/moved"
         fi;;
+      */issues/7*) echo "${labels:-[]}";;
       */status*) echo '[]';;
       *) exit 10;;
     esac;;
@@ -55,7 +56,13 @@ esac
 ENSO = r"""
 case "$1 $2" in
   'task show')
-    printf '{"refs":[],'
+    if test -n "${receipt:-}"; then
+      printf '{"refs":[{"kind":"commit","value":"%s"}],"events":[' "$integration"
+      printf '{"kind":"ref","actor":"%s","payload":{"kind":"commit","value":"%s"}}],' \
+        "$receipt" "$integration"
+    else
+      printf '{"refs":[],'
+    fi
     printf '"contract":{"route":"%s","outputs":[{"stage":"pm","valid":true,"revision":1,' \
       "${route:-short}"
     printf '"data":"%s"}]}}\n' "${brief:-Ready}";;
@@ -266,6 +273,9 @@ def test_reconcile_external_clean_merge(project, tmp_path):
         {"edits": True},
         {"fail": "yes"},
         {"source": "different"},
+        {"labels": '["do not merge"]'},
+        {"edits": True, "receipt": "job:test:qa"},
+        {"WORKFLOW_MERGE_RECOVERY": "report"},
         {"WORKFLOW_QA_PLATFORM": "ios"},
     ],
 )
@@ -300,3 +310,21 @@ print(json.dumps(dict(request=req,passed=True,pending=choice=="pending")))
     assert (tmp_path / "refs").exists() == (answer == "pass")
     if answer == "pending":
         assert result["message"].startswith("Integration pending: ")
+
+
+def test_operator_receipt_still_works(project):
+    result, _ = external(project, edits=True, receipt="user:operator")
+    assert result["outcome"] == "advance"
+
+
+def test_observation_is_not_approval(project, tmp_path):
+    result, merged = external(project, edits=True)
+    assert result["outcome"] == "block"
+    assert json.loads((project[3] / "state/APP-7.observed.json").read_text())["merged"] == merged
+    assert not (tmp_path / "refs").exists()
+
+
+def test_recheck_tip_after_external_ci(project, tmp_path):
+    result, _ = external(project, moving=project[0]("rev-parse", "develop"))
+    assert result["message"].startswith("Integration pending:")
+    assert not (tmp_path / "refs").exists()
